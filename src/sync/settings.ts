@@ -23,6 +23,7 @@ export const SETTINGS: readonly SettingDefinition[] = [
   { key: 'autoSync.pull', label: 'Auto pull', description: 'Apply remote changes automatically.', type: 'boolean', group: 'Auto sync', default: true },
   { key: 'autoSync.push', label: 'Auto push', description: 'Commit and push local changes automatically.', type: 'boolean', group: 'Auto sync', default: true },
   { key: 'autoSync.intervalSec', label: 'Interval (seconds)', description: 'Seconds between auto-sync passes (minimum 30).', type: 'number', group: 'Auto sync', default: 300, min: 30 },
+  { key: 'pushGuard', label: 'Secret push guard', description: 'Refuse to push when a known secret value or token pattern is found in the files being synced. Keep on.', type: 'boolean', group: 'Secrets', default: true },
   { key: 'includeSecrets', label: 'Secrets (private repo only)', description: 'Master switch for syncing credentials. Keep off unless the repo is private and you accept the risk.', type: 'boolean', group: 'Secrets', default: false },
   { key: 'includeMcpSecrets', label: 'MCP secrets', description: 'Requires Secrets. Commit MCP header secrets instead of scrubbing them to local overrides.', type: 'boolean', group: 'Secrets', default: false },
   { key: 'includeSessions', label: 'Sessions', description: 'Requires Secrets. Sync opencode session history.', type: 'boolean', group: 'Secrets', default: false },
@@ -111,6 +112,9 @@ export function applySetting(content: string, key: string, value: unknown): stri
 export function validateSettings(states: SettingState[]): string[] {
   const value = (key: string) => states.find((s) => s.key === key)?.value;
   const warnings: string[] = [];
+  if (value('pushGuard') === false) {
+    warnings.push('pushGuard is off: a push no longer checks for secret values or token patterns.');
+  }
   if (!value('includeSecrets')) {
     for (const key of ['includeMcpSecrets', 'includeSessions', 'includePromptStash']) {
       if (value(key)) warnings.push(`${key} is on but has no effect while includeSecrets is off.`);

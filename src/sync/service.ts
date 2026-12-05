@@ -34,6 +34,8 @@ import {
   resolveSyncLocations,
 } from './paths.js';
 import { previewLocalChanges, summarizeChanges } from './preview.js';
+import { scanSyncRepo } from './secret-guard.js';
+import { formatScanReport } from './secret-scan.js';
 import {
   commitAll,
   ensureRepoCloned,
@@ -1173,6 +1175,28 @@ export function createSyncService(ctx: SyncServiceContext): SyncService {
           openChamber: resolveOpenChamberPlan(config, locations, repoRoot),
         });
         await assertNoOversizedUnpushedHistory(ctx.$, repoRoot, branch);
+
+        if (config.pushGuard) {
+          const scan = await scanSyncRepo(repoRoot, locations);
+          if (scan.findings.length > 0) {
+            // The repo was clean before this push (checked above), so restoring it is safe.
+            try {
+              await ctx.$`git -C ${repoRoot} checkout -- .`.quiet();
+              await ctx.$`git -C ${repoRoot} clean -fdq`.quiet();
+            } catch (restoreError) {
+              log.warn('Could not restore the sync repo after a refused push', {
+                error: formatError(restoreError),
+              });
+            }
+            throw new SyncCommandError(
+              formatScanReport(
+                scan,
+                'PUSH REFUSED by the secret guard: secrets found in the files being synced. Nothing was committed.'
+              ) +
+                '\nReplace each value with a {env:NAME} or {file:~/.opencode-secrets/NAME} placeholder (see docs/infisical.md), then push again. Turn the guard off only with: set-setting key=pushGuard value=false.'
+            );
+          }
+        }
 
         const dirty = await hasLocalChanges(ctx.$, repoRoot);
         if (!dirty) {

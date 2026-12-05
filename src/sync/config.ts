@@ -1,4 +1,5 @@
-import { promises as fs } from 'node:fs';
+import { promises as fs, readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import type { SyncLocations } from './paths.js';
@@ -110,6 +111,8 @@ export interface SyncConfig {
   includeModelFavorites?: boolean;
   includeOpencodeSkills?: boolean;
   includeAgentsDir?: boolean;
+  /** Refuse to push when secrets are found in the files being synced. Default on. */
+  pushGuard?: boolean;
   pullMode?: PullMode;
   mode?: SyncMode;
   modelRemap?: ModelRemapConfig;
@@ -131,6 +134,7 @@ export interface NormalizedSyncConfig extends SyncConfig {
   includeModelFavorites: boolean;
   includeOpencodeSkills: boolean;
   includeAgentsDir: boolean;
+  pushGuard: boolean;
   pullMode: PullMode;
   mode: SyncMode;
   modelRemap: ModelRemapConfig;
@@ -295,6 +299,7 @@ export function normalizeSyncConfig(config: SyncConfig): NormalizedSyncConfig {
     includeModelFavorites,
     includeOpencodeSkills,
     includeAgentsDir,
+    pushGuard: config.pushGuard !== false,
     pullMode: config.pullMode === 'merge' ? 'merge' : 'replace',
     mode: config.mode === 'pull-only' ? 'pull-only' : 'sync',
     modelRemap: normalizeModelRemap(config.modelRemap),
@@ -485,15 +490,50 @@ export function applyOverridesToRuntimeConfig(
   }
 }
 
+/**
+ * `{file:path}` mirrors opencode's own placeholder: the file's trimmed contents. Unlike
+ * opencode (which substitutes an empty string for a missing file) a missing or empty file is
+ * an error here, so a credential never silently becomes empty. `~/` is the home directory.
+ */
+function readFilePlaceholder(
+  ref: string,
+  displayPath: string,
+  fieldPath: readonly string[],
+  env: NodeJS.ProcessEnv
+): string {
+  const home = env.HOME || os.homedir();
+  const file = ref.startsWith('~/') ? path.join(home, ref.slice(2)) : ref;
+  let content: string;
+  try {
+    content = readFileSync(file, 'utf8').trim();
+  } catch {
+    throw new EnvPlaceholderResolutionError(
+      `Missing secret file "${ref}" required by local override "${displayPath}".`,
+      fieldPath
+    );
+  }
+  if (content.length === 0) {
+    throw new EnvPlaceholderResolutionError(
+      `Secret file "${ref}" required by local override "${displayPath}" is empty.`,
+      fieldPath
+    );
+  }
+  return content;
+}
+
 export function resolveEnvPlaceholders(
   value: unknown,
   env: NodeJS.ProcessEnv = process.env,
   fieldPath: readonly string[] = ['overrides']
 ): unknown {
   if (typeof value === 'string') {
-    return value.replace(/\{env:([^}]+)\}/g, (_match, envVar: string) => {
-      const resolved = env[envVar];
+    return value.replace(/\{(env|file):([^}]+)\}/g, (_match, kind: string, ref: string) => {
       const displayPath = formatFieldPath(fieldPath);
+      if (kind === 'file') {
+        return readFilePlaceholder(ref, displayPath, fieldPath, env);
+      }
+      const envVar = ref;
+      const resolved = env[envVar];
       if (resolved === undefined) {
         throw new EnvPlaceholderResolutionError(
           `Missing environment variable "${envVar}" required by local override "${displayPath}".`,
@@ -541,7 +581,7 @@ export function resolveEnvPlaceholders(
  * Prototype keys are skipped so the result is safe to pass to domain editors.
  */
 export function blankEnvPlaceholders(value: unknown): unknown {
-  if (typeof value === 'string') return value.replace(/\{env:([^}]+)\}/g, '');
+  if (typeof value === 'string') return value.replace(/\{(?:env|file):([^}]+)\}/g, '');
   if (Array.isArray(value)) return value.map(blankEnvPlaceholders);
   if (isPlainObject(value)) {
     const result: Record<string, unknown> = {};

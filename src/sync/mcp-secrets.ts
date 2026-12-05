@@ -5,7 +5,7 @@ export interface McpSecretExtraction {
   secretOverrides: Record<string, unknown>;
 }
 
-const ENV_PLACEHOLDER_PATTERN = /\{env:[^}]+\}/i;
+const ENV_PLACEHOLDER_PATTERN = /\{(?:env|file):[^}]+\}/i;
 
 export class McpSecretExtractionError extends Error {
   constructor(message: string) {

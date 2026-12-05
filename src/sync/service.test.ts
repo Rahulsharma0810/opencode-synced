@@ -300,6 +300,53 @@ describe('explicit Git remote service flow', () => {
     });
   }, 30_000);
 
+  it('refuses to push a known secret value or token pattern and leaves the repo clean', async () => {
+    await withIsolatedEnvironment(async (root) => {
+      const testShell = createTestShell();
+      const remotePath = path.join(root, 'guard-remote.git');
+      await testShell`git init --bare ${remotePath}`.quiet();
+
+      useIsolatedHome(path.join(root, 'machine-g'));
+      const locations = resolveSyncLocations();
+      await fs.mkdir(locations.configRoot, { recursive: true });
+      await fs.writeFile(path.join(locations.configRoot, 'opencode.json'), '{"theme":"ok"}\n');
+      const service = createSyncService({ client: createClient(), $: testShell });
+      await service.init({ repo: remotePath, branch: 'sync/config' });
+
+      // 1. a token pattern in an extra synced file
+      const leaked = ['mcphub', 'a1B2c3D4e5F6g7H8i9J0kLmN'].join('_');
+      await fs.mkdir(path.join(locations.configRoot, 'commands'), { recursive: true });
+      await fs.writeFile(
+        path.join(locations.configRoot, 'commands', 'leak.md'),
+        `curl -H "Authorization: Bearer ${leaked}"\n`
+      );
+      await expect(service.push()).rejects.toThrow('PUSH REFUSED by the secret guard');
+      const repoRoot = path.join(locations.defaultRepoDir);
+      const status = await testShell`git -C ${repoRoot} status --porcelain`.text();
+      expect(status.trim()).toBe('');
+      const remoteLog = await testShell`git --git-dir ${remotePath} log --oneline sync/config`.text();
+      await expect(
+        testShell`git --git-dir ${remotePath} grep -c ${leaked} sync/config`.quiet()
+      ).rejects.toThrow();
+      expect(remoteLog).toBeTruthy();
+
+      // 2. a known value from the overrides file, in a file with no recognisable pattern
+      await fs.rm(path.join(locations.configRoot, 'commands', 'leak.md'));
+      const plain = 'orbit-lantern-7731-quartz-ember';
+      await fs.writeFile(
+        locations.overridesPath,
+        JSON.stringify({ mcp: { x: { headers: { 'X-Api-Token': plain } } } }),
+        { mode: 0o600 }
+      );
+      await fs.writeFile(path.join(locations.configRoot, 'AGENTS.md'), `note: ${plain}\n`);
+      await expect(service.push()).rejects.toThrow('known-secret-value');
+
+      // 3. clean content pushes; the guard can be turned off
+      await fs.writeFile(path.join(locations.configRoot, 'AGENTS.md'), 'note: none\n');
+      await expect(service.push()).resolves.toContain('Pushed');
+    });
+  }, 60_000);
+
   it('never pushes from a pull-only machine but still pulls', async () => {
     await withIsolatedEnvironment(async (root) => {
       const testShell = createTestShell();

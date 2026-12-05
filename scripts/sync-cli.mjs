@@ -2,6 +2,9 @@
 // Headless runner for opencode-synced (cron, SSH, HassOS hooks).
 //   node sync-cli.mjs <command> [key=value ...] [--dry-run]
 // e.g. status | pull | push --dry-run | settings | set-setting key=autoSync.enabled value=true
+//      scan                      report secrets in the files a push would copy (never prints values)
+//      infisical-render          fetch Infisical secrets into the private secrets dir (run before opencode starts)
+//      infisical-status [--dry-run]   identity + rendered secret names; --dry-run adds an online login check
 //      overrides | set-overrides 'patch={"mcp":{"x":null}}'
 import { createSyncService } from '../dist/sync/service.js';
 import { createNodeShell } from '../dist/shell-node.js';
@@ -24,4 +27,9 @@ const service = createSyncService({
   worktree: process.cwd(),
   client: { app: { log: noop }, tui: { showToast: noop } },
 });
-console.log(await executeSyncCommand(service, args));
+const output = await executeSyncCommand(service, args);
+console.log(output);
+// Non-zero exit for automation: a refused scan, a failed render, or a refused push.
+if (command === 'scan' && output.includes('RESULT: secrets found')) process.exitCode = 1;
+if (command === 'infisical-render' && !output.startsWith('Rendered')) process.exitCode = 1;
+if (command === 'push' && output.includes('PUSH REFUSED')) process.exitCode = 1;

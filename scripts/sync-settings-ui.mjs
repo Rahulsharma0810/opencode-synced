@@ -49,6 +49,8 @@ const page = () => `<!doctype html><meta charset=utf-8><title>opencode-synced se
 <button onclick="run('status')">Status</button><button onclick="run('pull',true)">Pull (dry run)</button>
 <button onclick="run('pull')">Pull</button><button onclick="run('push',true)">Push (dry run)</button>
 <button onclick="run('push')">Push</button>
+<h2>Secrets</h2><small>Scan checks the files a push would copy plus the sync repo for secret values and token patterns. Infisical status lists rendered secret names, never values.</small><br>
+<button onclick="run('scan')">Scan for secrets</button><button onclick="run('infisical-status')">Infisical status</button><button onclick="run('infisical-status',true)">Infisical status (online check)</button>
 <pre id=out>Restart opencode after changing settings.</pre>
 <script>
 const T=${JSON.stringify(token)};
@@ -132,7 +134,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.url === '/api/run') {
       const { command, dryRun } = await readBody(req);
-      if (!['status', 'pull', 'push'].includes(command)) return json(res, 400, { error: 'bad command' });
+      if (!['status', 'pull', 'push', 'scan', 'infisical-status'].includes(command)) return json(res, 400, { error: 'bad command' });
       return json(res, 200, { result: await executeSyncCommand(service, { command, dryRun: dryRun || undefined }) });
     }
     json(res, 404, { error: 'not found' });
