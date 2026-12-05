@@ -53,8 +53,13 @@ async function call(method, route, { token, body, query } = {}) {
 }
 
 async function adminToken() {
+  // Alternative to a bootstrap identity: a logged-in human session (infisical login), used as-is.
+  if (env.INFISICAL_ADMIN_TOKEN_CMD === 'infisical-cli') {
+    const { execFileSync } = await import('node:child_process');
+    return execFileSync('infisical', ['user', 'get', 'token', '--plain', '--silent'], { encoding: 'utf8', env: { ...env, PATH: `/opt/homebrew/bin:${env.PATH || ''}` } }).trim();
+  }
   if (!env.INFISICAL_ADMIN_CLIENT_ID || !env.INFISICAL_ADMIN_CLIENT_SECRET) {
-    fail('Set INFISICAL_ADMIN_CLIENT_ID and INFISICAL_ADMIN_CLIENT_SECRET.');
+    fail('Set INFISICAL_ADMIN_CLIENT_ID and INFISICAL_ADMIN_CLIENT_SECRET (or INFISICAL_ADMIN_TOKEN_CMD=infisical-cli).');
   }
   const result = await call('POST', '/api/v1/auth/universal-auth/login', {
     body: { clientId: env.INFISICAL_ADMIN_CLIENT_ID, clientSecret: env.INFISICAL_ADMIN_CLIENT_SECRET },
@@ -67,8 +72,11 @@ function jwtClaims(token) {
 }
 
 async function orgIdFor(token) {
-  const { identityId } = jwtClaims(token);
-  const { identity } = await call('GET', `/api/v1/identities/${identityId}`, { token });
+  if (env.INFISICAL_ORG_ID) return env.INFISICAL_ORG_ID;
+  const claims = jwtClaims(token);
+  const fromClaims = claims.organizationId || claims.orgId || claims.org?.id;
+  if (fromClaims) return fromClaims;
+  const { identity } = await call('GET', `/api/v1/identities/${claims.identityId}`, { token });
   return identity.orgId || identity.organization?.id || identity.organizationId;
 }
 
@@ -95,6 +103,7 @@ const token = await adminToken();
 try {
   if (command === 'whoami') {
     const { identityId } = jwtClaims(token);
+    console.log(`token claim keys: ${Object.keys(jwtClaims(token)).join(',')}`);
     const orgId = await orgIdFor(token);
     console.log(`admin login ok (identity ${identityId}, org ${orgId})`);
     const { workspaces } = await call('GET', `/api/v2/organizations/${orgId}/workspaces`, { token });
