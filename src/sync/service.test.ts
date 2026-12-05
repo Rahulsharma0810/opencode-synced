@@ -580,6 +580,43 @@ describe('auto sync', () => {
     });
   }, 90_000);
 
+  it('pull-only machines fast-forward even when their local config differs', async () => {
+    await withIsolatedEnvironment(async (root) => {
+      const testShell = createTestShell();
+      const remotePath = path.join(root, 'sync-remote.git');
+      await testShell`git init --bare ${remotePath}`.quiet();
+      useIsolatedHome(path.join(root, 'machine-a'));
+      const aLocations = resolveSyncLocations();
+      await fs.mkdir(aLocations.configRoot, { recursive: true });
+      const aConfig = path.join(aLocations.configRoot, 'opencode.json');
+      await fs.writeFile(aConfig, '{"theme":"base"}\n', 'utf8');
+      await createSyncService({ client: createClient(), $: testShell }).init({
+        repo: remotePath,
+        branch: 'main',
+      });
+      useIsolatedHome(path.join(root, 'machine-b'));
+      const bLocations = resolveSyncLocations();
+      const bConfig = path.join(bLocations.configRoot, 'opencode.json');
+      await createSyncService({ client: createClient(), $: testShell }).link({
+        repo: remotePath,
+        branch: 'main',
+      });
+      const linked = await loadSyncConfig(bLocations);
+      if (!linked) throw new Error('Expected sync config.');
+      await writeSyncConfig(bLocations, {
+        ...linked,
+        mode: 'pull-only',
+        autoSync: { enabled: true, push: false },
+      });
+      await fs.writeFile(bConfig, '{"theme":"b-local-only"}\n', 'utf8');
+      useIsolatedHome(path.join(root, 'machine-a'));
+      await fs.writeFile(aConfig, '{"theme":"a-new"}\n', 'utf8');
+      await createSyncService({ client: createClient(), $: testShell }).push();
+      expect(await runCycle(root, 'machine-b')).toBe('pulled');
+      await expect(fs.readFile(bConfig, 'utf8')).resolves.toContain('a-new');
+      expect(await runCycle(root, 'machine-b')).toBe('idle');
+    });
+  }, 90_000);
   it('respects the pull and push switches', async () => {
     await withIsolatedEnvironment(async (root) => {
       const testShell = createTestShell();

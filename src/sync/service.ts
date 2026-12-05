@@ -1713,10 +1713,26 @@ export async function runAutoSyncCycle(
     ? await getAheadBehind(ctx.$, repoRoot, `origin/${branch}`)
     : { behind: 0 };
   if (behind > 0 && !config.autoSync.pull) return 'skipped';
-  if (behind === 0 && !config.autoSync.push) return 'idle';
+  const pullOnly = config.mode === 'pull-only';
+  if (behind === 0 && (pullOnly || !config.autoSync.push)) return 'idle';
 
   const overrides = await loadOverrides(locations);
   const plan = buildSyncPlan(config, locations, repoRoot);
+  if (pullOnly) {
+    // A pull-only machine never contributes local edits, so there is nothing to stage and
+    // nothing to conflict with: just fast-forward the clone and apply it.
+    const update = await fetchAndFastForward(ctx.$, repoRoot, branch);
+    if (!update.updated) return 'idle';
+    log.info('Auto sync pulled remote changes', { branch });
+    await syncRepoToLocal(plan, overrides);
+    await options.runSecretsPullIfConfigured(config);
+    await updateState(locations, {
+      lastPull: new Date().toISOString(),
+      lastRemoteUpdate: new Date().toISOString(),
+    });
+    await showToast(ctx.client, 'Config updated. Restart opencode to apply.', 'info');
+    return 'pulled';
+  }
   await syncLocalToRepo(plan, overrides, {
     overridesPath: locations.overridesPath,
     allowMcpSecrets: canCommitMcpSecrets(config),
