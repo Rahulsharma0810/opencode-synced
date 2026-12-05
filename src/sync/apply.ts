@@ -1,3 +1,9 @@
+import {
+  isAgentsMarkdown,
+  readMachineBlock,
+  restoreMachineBlockInFile,
+  stripMachineBlockInFile,
+} from './machine-blocks.js';
 import crypto from 'node:crypto';
 import { promises as fs, type Stats } from 'node:fs';
 import path from 'node:path';
@@ -78,7 +84,13 @@ export async function syncRepoToLocal(
       await copyChunkableItemFromRepo(item, plan.repoRoot, options.chunkOptions);
       continue;
     }
+    const keepBlock = isAgentsMarkdown(item.localPath)
+      ? await readMachineBlock(item.localPath)
+      : null;
     await copyItem(item.repoPath, item.localPath, item.type, false, merge);
+    if (isAgentsMarkdown(item.localPath)) {
+      await restoreMachineBlockInFile(item.localPath, keepBlock);
+    }
   }
 
   await applyExtraPaths(plan, plan.extraConfigs, merge);
@@ -178,6 +190,9 @@ export async function syncLocalToRepo(
     }
 
     await copyItem(item.localPath, item.repoPath, item.type, !item.preserveWhenMissing);
+    if (isAgentsMarkdown(item.localPath)) {
+      await stripMachineBlockInFile(item.repoPath);
+    }
     if (hasInverseRemap && isModelRemapDirectory(item)) {
       await remapMarkdownDirectory(item.repoPath, inverseRemap);
     }
