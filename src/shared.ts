@@ -3,7 +3,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { SyncCommandError, SyncConfigMissingError } from './sync/errors.js';
+import { resolveSyncLocations } from './sync/paths.js';
 import type { SyncService } from './sync/service.js';
+import { runSettingsCommand } from './sync/settings-commands.js';
 
 export interface CommandFrontmatter {
   description?: string;
@@ -123,6 +125,10 @@ export const SYNC_TOOL_COMMANDS = [
   'sessions-setup-turso',
   'sessions-migrate-turso',
   'sessions-cleanup-git',
+  'settings',
+  'set-setting',
+  'overrides',
+  'set-overrides',
 ] as const;
 
 export type SyncToolCommand = (typeof SYNC_TOOL_COMMANDS)[number];
@@ -151,6 +157,12 @@ export interface SyncToolArgs {
   setupTurso?: boolean;
   migrateSessions?: boolean;
   dryRun?: boolean;
+  /** settings: dotted key for set-setting, e.g. autoSync.enabled */
+  key?: string;
+  /** set-setting value */
+  value?: string | number | boolean;
+  /** set-overrides: JSON object merged into the local overrides file; null deletes a key */
+  patch?: string;
 }
 
 export function buildSyncToolInputSchema(): Record<string, unknown> {
@@ -178,6 +190,9 @@ export function buildSyncToolInputSchema(): Record<string, unknown> {
       localRepoPath: { type: 'string' },
       acknowledgePrivateRemote: { type: 'boolean' },
       dryRun: { type: 'boolean' },
+      key: { type: 'string' },
+      value: { type: ['string', 'number', 'boolean'] },
+      patch: { type: 'string' },
       setupTurso: { type: 'boolean' },
       migrateSessions: { type: 'boolean' },
     },
@@ -271,6 +286,14 @@ export async function executeSyncCommand(
     }
     if (args.command === 'resolve') {
       return await service.resolve();
+    }
+    if (
+      args.command === 'settings' ||
+      args.command === 'set-setting' ||
+      args.command === 'overrides' ||
+      args.command === 'set-overrides'
+    ) {
+      return await runSettingsCommand(resolveSyncLocations(), args);
     }
 
     return 'Unknown command.';
