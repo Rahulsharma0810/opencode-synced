@@ -88,7 +88,7 @@ export const TOKEN_PATTERNS: readonly TokenPattern[] = [
 const SENSITIVE_ASSIGNMENT =
   /(?:^|[\s"'`,{(])([A-Za-z0-9_.-]*(?:secret|token|passw(?:or)?d|api[_-]?key|apikey|authorization|credential|private[_-]?key|access[_-]?key|client[_-]?id)[A-Za-z0-9_.-]*)["'`]?\s*[:=]\s*["'`]?((?:Bearer\s+)?[^\s"'`,}]+)/gi;
 
-const HIGH_ENTROPY_TOKEN = /(?:^|["'`=:\s])([A-Za-z0-9+/_=-]{40,})(?=["'`\s,;)]|$)/g;
+const HIGH_ENTROPY_TOKEN = /(?:^|["'`=:\s])([A-Za-z0-9+/_-]{40,}={0,2})(?=["'`\s,;)]|$)/g;
 
 export function shannonEntropy(value: string): number {
   if (!value) return 0;
@@ -135,9 +135,12 @@ export function looksLikeSecretValue(raw: string, minLength = 16): boolean {
   if (isPlaceholder(value) || looksLikePath(value)) return false;
   if (/[{}()[\]\s]/.test(value)) return false;
   if (shannonEntropy(value) < 3.2) return false;
+  // `config.cfAccessClientSecret`, `process.env.X`, `some_function_name`: code, not credentials.
+  if (/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+$/.test(value)) return false;
   const hasDigit = /\d/.test(value);
   const hasMixedCase = /[a-z]/.test(value) && /[A-Z]/.test(value);
-  return hasDigit || hasMixedCase;
+  if (hasDigit) return true;
+  return hasMixedCase && shannonEntropy(value) >= 4.0;
 }
 
 function isTextFileCandidate(file: string): boolean {
@@ -213,7 +216,8 @@ export function scanContent(
           !isPlaceholder(value) &&
           !looksLikePath(value) &&
           /\d/.test(value) &&
-          /[A-Za-z]/.test(value) &&
+          /[a-z]/.test(value) &&
+          /[A-Z]/.test(value) &&
           shannonEntropy(value) >= 4.3
         ) {
           push('high-entropy-token', value.length);

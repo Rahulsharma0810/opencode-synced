@@ -44,6 +44,8 @@ describe('scanContent', () => {
       '"token": "/Users/me/.secrets/token"',
       '"max_tokens": 4096',
       'The token is read from the environment.',
+      'const secret = config.cfAccessClientSecret',
+      'COMMANDS_DIR=/run/opencode-v2/config/opencode/commands/and/more/stuff12',
       'commit 0edac9e8a1b2c3d4e5f60718293a4b5c6d7e8f90',
       '"sha": "da39a3ee5e6b4b0d3255bfef95601890afd80709"',
     ].join('\n');

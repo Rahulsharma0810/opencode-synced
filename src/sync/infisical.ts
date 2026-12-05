@@ -41,7 +41,7 @@ const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export async function resolveSecretPaths(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
-  home: string = os.homedir()
+  home: string = env.HOME || os.homedir()
 ): Promise<SecretPaths> {
   const identityFile =
     env.OPENCODE_INFISICAL_IDENTITY_FILE || path.join(home, IDENTITY_DIR_NAME, IDENTITY_FILE_NAME);
