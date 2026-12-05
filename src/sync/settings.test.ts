@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applySetting, mergeOverrides, readSettings, validateSettings } from './settings.js';
+import { applySetting, mergeOverrides, normalizeMcpOverrides, readSettings, validateSettings } from './settings.js';
 
 const SAMPLE = `{
   // keep me
@@ -53,5 +53,14 @@ describe('settings', () => {
   it('merges overrides and deletes with null', () => {
     const merged = mergeOverrides({ mcp: { a: { url: 'x' } }, keep: 1 }, { mcp: { b: { url: 'y' } }, keep: null });
     expect(merged).toEqual({ mcp: { a: { url: 'x' }, b: { url: 'y' } } });
+  });
+
+  it('unwraps mcp.servers for the v2 mcp domain', () => {
+    expect(normalizeMcpOverrides({ mcp: { servers: { hub: { type: 'remote' } } }, x: 1 })).toEqual({
+      mcp: { hub: { type: 'remote' } },
+      x: 1,
+    });
+    const flat = { mcp: { hub: { type: 'remote' } } };
+    expect(normalizeMcpOverrides(flat)).toBe(flat);
   });
 });

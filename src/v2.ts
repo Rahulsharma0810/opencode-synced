@@ -20,6 +20,7 @@ import {
 } from './sync/config.js';
 import { resolveSyncLocations } from './sync/paths.js';
 import { createSyncService } from './sync/service.js';
+import { normalizeMcpOverrides } from './sync/settings.js';
 
 const PLUGIN_ID = 'opencode-synced';
 const SYNC_COMMAND_NAMES = new Set<string>(SYNC_TOOL_COMMANDS);
@@ -67,8 +68,9 @@ interface ResolvedOverrides {
  * fallback used for disabled MCP servers.
  */
 async function loadResolvedOverrides(): Promise<ResolvedOverrides | null> {
-  const raw = await loadOverrides(resolveSyncLocations());
-  if (!raw) return null;
+  const loaded = await loadOverrides(resolveSyncLocations());
+  if (!loaded) return null;
+  const raw = normalizeMcpOverrides(loaded);
 
   const values: Record<string, unknown> = {};
   const failures: OverrideFailure[] = [];

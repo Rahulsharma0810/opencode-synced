@@ -139,3 +139,23 @@ export function mergeOverrides(current: JsonObject, patch: JsonObject): JsonObje
   }
   return result;
 }
+
+/**
+ * opencode.json may nest servers as `mcp.servers.<name>`, while the v2 `mcp` domain is
+ * keyed by server name directly. Unwrap the `servers` wrapper so a layout-correct
+ * override does not make v2 reject a server literally named "servers".
+ */
+export function normalizeMcpOverrides<T extends JsonObject>(overrides: T): T {
+  const mcp = overrides.mcp;
+  if (
+    typeof mcp === 'object' &&
+    mcp !== null &&
+    !Array.isArray(mcp) &&
+    !('type' in mcp) &&
+    typeof (mcp as JsonObject).servers === 'object' &&
+    (mcp as JsonObject).servers !== null
+  ) {
+    return { ...overrides, mcp: (mcp as JsonObject).servers };
+  }
+  return overrides;
+}
