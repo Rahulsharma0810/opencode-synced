@@ -104,6 +104,7 @@ describe('resolveSyncLocations', () => {
       },
       configRoot: 'C:\\Users\\Test\\.config\\opencode',
       syncConfigPath: 'C:\\Users\\Test\\.config\\opencode\\opencode-synced.jsonc',
+      localConfigPath: 'C:\\Users\\Test\\.config\\opencode\\opencode-synced.local.jsonc',
       overridesPath: 'C:\\Users\\Test\\.config\\opencode\\opencode-synced.overrides.jsonc',
       statePath: 'C:\\Users\\Test\\.local\\share\\opencode\\sync-state.json',
       defaultRepoDir: 'C:\\Users\\Test\\.local\\share\\opencode\\opencode-synced\\repo',

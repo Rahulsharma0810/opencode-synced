@@ -64,3 +64,40 @@ describe('settings', () => {
     expect(normalizeMcpOverrides(flat)).toBe(flat);
   });
 });
+
+import { mergeLocalPin } from './config.js';
+describe('local pin', () => {
+  it('wins over shared config, one level deep', () => {
+    const merged = mergeLocalPin(
+      { mode: 'sync', autoSync: { enabled: true, push: true }, includeAgentsDir: true },
+      { mode: 'pull-only', autoSync: { push: false }, localRepoPath: '/data/x' }
+    );
+    expect(merged).toMatchObject({
+      mode: 'pull-only',
+      includeAgentsDir: true,
+      localRepoPath: '/data/x',
+      autoSync: { enabled: true, push: false },
+    });
+  });
+});
+
+import { normalizeSyncConfig } from './config.js';
+import { buildSyncPlan, resolveSyncLocations } from './paths.js';
+describe('skipConfigPaths', () => {
+  it('drops skipped items and extra paths from the plan', () => {
+    const env = { HOME: '/h', XDG_CONFIG_HOME: '/h/.config' } as NodeJS.ProcessEnv;
+    const loc = resolveSyncLocations(env, 'linux');
+    const base = { repo: { owner: 'a', name: 'b' }, extraConfigPaths: ['plugins', 'scripts', 'commands'] };
+    const full = buildSyncPlan(normalizeSyncConfig(base), loc, '/repo', 'linux');
+    const trimmed = buildSyncPlan(
+      normalizeSyncConfig({ ...base, skipConfigPaths: ['opencode.json', 'plugins', 'scripts'] }),
+      loc,
+      '/repo',
+      'linux'
+    );
+    const names = (p: typeof full) => p.items.map((i) => i.localPath.split('/').pop());
+    expect(names(full)).toContain('opencode.json');
+    expect(names(trimmed)).not.toContain('opencode.json');
+    expect(names(trimmed)).toContain('AGENTS.md');
+  });
+});

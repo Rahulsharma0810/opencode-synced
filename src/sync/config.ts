@@ -118,6 +118,8 @@ export interface SyncConfig {
   secretsBackend?: SecretsBackendConfig;
   extraSecretPaths?: string[];
   extraConfigPaths?: string[];
+  /** Names (relative to the config dir) this machine must never pull or push, e.g. opencode.json. */
+  skipConfigPaths?: string[];
 }
 
 export interface NormalizedSyncConfig extends SyncConfig {
@@ -301,6 +303,7 @@ export function normalizeSyncConfig(config: SyncConfig): NormalizedSyncConfig {
     secretsBackend: normalizeSecretsBackend(config.secretsBackend),
     extraSecretPaths: Array.isArray(config.extraSecretPaths) ? config.extraSecretPaths : [],
     extraConfigPaths: Array.isArray(config.extraConfigPaths) ? config.extraConfigPaths : [],
+    skipConfigPaths: Array.isArray(config.skipConfigPaths) ? config.skipConfigPaths.filter((x) => typeof x === 'string') : undefined,
     localRepoPath: config.localRepoPath,
     repo: normalizeRepoConfig(config.repo),
   };
@@ -384,13 +387,36 @@ export function hasSecretsBackend(config: SyncConfig | NormalizedSyncConfig): bo
 export async function loadSyncConfig(
   locations: SyncLocations
 ): Promise<NormalizedSyncConfig | null> {
-  if (!(await pathExists(locations.syncConfigPath))) {
+  const hasShared = await pathExists(locations.syncConfigPath);
+  const hasLocal = await pathExists(locations.localConfigPath);
+  if (!hasShared && !hasLocal) {
     return null;
   }
 
-  const content = await fs.readFile(locations.syncConfigPath, 'utf8');
-  const parsed = parseJsonc<SyncConfig>(content);
-  return normalizeSyncConfig(parsed);
+  const shared = hasShared
+    ? parseJsonc<SyncConfig>(await fs.readFile(locations.syncConfigPath, 'utf8'))
+    : {};
+  const pin = hasLocal
+    ? parseJsonc<SyncConfig>(await fs.readFile(locations.localConfigPath, 'utf8'))
+    : {};
+  return normalizeSyncConfig(mergeLocalPin(shared, pin));
+}
+
+/**
+ * Machine-local pin wins over the synced sync config, one level deep, so a machine can
+ * force e.g. `mode: "pull-only"` or its own `localRepoPath` even though the shared file
+ * (which is itself synced) says otherwise.
+ */
+export function mergeLocalPin(shared: SyncConfig, pin: SyncConfig): SyncConfig {
+  const result: Record<string, unknown> = { ...(shared as Record<string, unknown>) };
+  for (const [key, value] of Object.entries(pin as Record<string, unknown>)) {
+    const base = result[key];
+    result[key] =
+      isPlainObject(value) && isPlainObject(base)
+        ? { ...(base as Record<string, unknown>), ...(value as Record<string, unknown>) }
+        : value;
+  }
+  return result as SyncConfig;
 }
 
 export async function writeSyncConfig(locations: SyncLocations, config: SyncConfig): Promise<void> {

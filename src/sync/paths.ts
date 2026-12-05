@@ -15,6 +15,8 @@ export interface SyncLocations {
   xdg: XdgPaths;
   configRoot: string;
   syncConfigPath: string;
+  /** Machine-local sync settings that win over the (synced) sync config. Never synced. */
+  localConfigPath: string;
   overridesPath: string;
   statePath: string;
   defaultRepoDir: string;
@@ -53,6 +55,7 @@ const DEFAULT_CONFIGC_NAME = 'opencode.jsonc';
 const DEFAULT_AGENTS_NAME = 'AGENTS.md';
 const DEFAULT_SYNC_CONFIG_NAME = 'opencode-synced.jsonc';
 const DEFAULT_OVERRIDES_NAME = 'opencode-synced.overrides.jsonc';
+const DEFAULT_LOCAL_PIN_NAME = 'opencode-synced.local.jsonc';
 const DEFAULT_STATE_NAME = 'sync-state.json';
 
 const CONFIG_DIRS = [
@@ -133,6 +136,7 @@ export function resolveSyncLocations(
     xdg,
     configRoot,
     syncConfigPath: pathApi.join(configRoot, DEFAULT_SYNC_CONFIG_NAME),
+    localConfigPath: pathApi.join(configRoot, DEFAULT_LOCAL_PIN_NAME),
     overridesPath: pathApi.join(configRoot, DEFAULT_OVERRIDES_NAME),
     statePath: pathApi.join(dataRoot, DEFAULT_STATE_NAME),
     defaultRepoDir: pathApi.join(dataRoot, 'opencode-synced', 'repo'),
@@ -380,8 +384,19 @@ export function buildSyncPlan(
     platform
   );
 
+  const skipped = new Set(config.skipConfigPaths ?? []);
+  const isSkipped = (localPath: string): boolean => {
+    if (skipped.size === 0) return false;
+    const rel = pathApi.relative(configRoot, localPath);
+    if (!rel || rel.startsWith('..') || pathApi.isAbsolute(rel)) return false;
+    return skipped.has(rel.split(/[\\/]/)[0]);
+  };
+  const keptItems = items.filter((item) => !isSkipped(item.localPath));
+  items.length = 0;
+  items.push(...keptItems);
   const extraConfigPaths = (config.extraConfigPaths ?? [])
     .map((entry) => resolveExtraPath(entry, locations, platform))
+    .filter((entry) => !isSkipped(entry))
     .filter(
       (entry) =>
         !items.some((item) => isSamePath(entry, item.localPath, locations.xdg.homeDir, platform))
