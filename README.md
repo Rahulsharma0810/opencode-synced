@@ -1,582 +1,462 @@
 # opencode-synced
 
-Sync global opencode configuration across machines through Git, with automatic GitHub setup and
-an explicit-URL path for pre-created remotes.
+Keep your global [opencode](https://opencode.ai) configuration identical on every machine you use,
+through a private Git repository. Edit once, and the same agents, commands, skills, MCP servers and
+OpenChamber preferences appear everywhere, while per-machine details (addresses, tokens, paths) stay
+local.
 
-## Features
+This repository is a maintained fork of [iHildy/opencode-synced](https://github.com/iHildy/opencode-synced).
+It stays compatible with upstream and adds the pieces needed to run one config across laptops, a
+headless server and an appliance such as a Home Assistant add-on. See [What this fork adds](#what-this-fork-adds).
 
-- Syncs global opencode config (`~/.config/opencode`) and related directories
-- Optional secrets sync when the repo is private
-- Optional session sync to share conversation history across machines
-- Optional prompt stash sync to share stashed prompts and history across machines
-- Startup auto-sync with restart toast
-- Per-machine overrides via `opencode-synced.overrides.jsonc`
-- Custom `/sync-*` commands and `opencode_sync` tool
+## Contents
+
+- [Highlights](#highlights)
+- [What this fork adds](#what-this-fork-adds)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Per-machine configuration](#per-machine-configuration)
+- [Automatic sync](#automatic-sync)
+- [Pull-only machines](#pull-only-machines)
+- [OpenChamber preferences](#openchamber-preferences)
+- [Model remap](#model-remap)
+- [Secrets](#secrets)
+- [Sessions and prompt stash](#sessions-and-prompt-stash)
+- [Commands and tools](#commands-and-tools)
+- [Headless CLI and settings UI](#headless-cli-and-settings-ui)
+- [Troubleshooting and recovery](#troubleshooting-and-recovery)
+- [Removal](#removal)
+- [Development](#development)
+- [Credits and license](#credits-and-license)
+
+## Highlights
+
+- **One config, many machines.** Syncs `~/.config/opencode` (config, `AGENTS.md`, agents, commands,
+  skills, plugins) and model favorites.
+- **Automatic.** Pulls and pushes on startup and, optionally, on a timer, so a long-running server does
+  not drift for days.
+- **Per-machine overrides.** A local-only file adjusts MCP servers, models, agents and providers for one
+  machine without touching what is shared.
+- **Safe by default.** Secrets stay out of the repository, a push guard refuses to publish anything that
+  looks like a credential, and an automatic pass never overwrites unpushed local edits.
+- **opencode v1 and v2.** One package supports both runtimes.
+- **OpenChamber aware.** Optionally syncs a safe subset of OpenChamber's preferences.
+
+## What this fork adds
+
+| Area | Addition |
+| --- | --- |
+| Per-machine pin | `opencode-synced.local.jsonc`: a never-synced file that overrides the shared sync settings on one machine. |
+| Skip list | `skipConfigPaths`: names inside the config directory this machine never pulls or pushes. |
+| Pull-only fix | Auto sync on a pull-only machine fast-forwards the clone instead of staging local edits and reporting a false conflict. |
+| Machine blocks | The `<!-- squeez:start -->` block at the top of `AGENTS.md` is per-machine state: it is stripped on push and preserved on pull. |
+| Settings tooling | `settings`, `set-setting`, `overrides` and `set-overrides` commands, a local web UI with checkboxes, and a headless CLI. |
+| MCP overrides | The `mcp.servers` wrapper form is unwrapped correctly. |
+| Secret handling | A push guard, a `scan` command and optional [Infisical](docs/infisical.md) secret injection. |
+| Appliance support | Documented pattern for hosts where the runtime owns its config (see [Pull-only machines](#pull-only-machines)). |
+
+## How it works
+
+```
+ machine A                    private Git repo                 machine B
+ ~/.config/opencode  ──push──►  config/ state/  ──pull──►  ~/.config/opencode
+ + overrides (local)            (no secrets)                + overrides (local)
+ + local pin (local)                                        + local pin (local)
+```
+
+1. The plugin keeps a clone of your sync repository (default `~/.local/share/opencode/opencode-synced/repo`).
+2. **Push** copies the synced paths into the clone, removes machine-local parts (overrides, machine
+   blocks, secrets), commits and pushes.
+3. **Pull** fast-forwards the clone, applies the repo copy to the config directory and re-applies this
+   machine's overrides on top.
+4. Pulled changes take effect after opencode restarts. Plain `opencode.json` edits reload live; overrides
+   applied by the plugin are read once at server start.
 
 ## Requirements
 
-- Git installed and available on PATH
-- GitHub CLI (`gh`) installed and authenticated (`gh auth login`) when using automatic GitHub
-  creation, discovery, or privacy verification
-- opencode v1 `>= 1.18.29` **or** opencode v2 `^2.0.0` (one package supports both runtimes)
+- Git on `PATH`.
+- GitHub CLI (`gh`), authenticated, when you want automatic repository creation, discovery or privacy
+  verification.
+- opencode v1 `>= 1.18.29` or opencode v2 `^2.0.0`.
+- Node.js (a current LTS) for the headless CLI and settings UI.
 
-## Setup
+## Installation
 
-Enable the plugin in your global opencode config (opencode will install it on next run).
+### From npm (upstream release)
 
-For opencode v1:
+```jsonc
+// opencode v1: ~/.config/opencode/opencode.json
+{ "plugin": ["opencode-synced"] }
+
+// opencode v2
+{ "plugins": ["opencode-synced"] }
+```
+
+opencode does not auto-update plugins; change the version in your config to update.
+
+### From this fork (features listed above)
+
+```bash
+git clone https://github.com/Rahulsharma0810/opencode-synced.git ~/.local/share/opencode-synced
+cd ~/.local/share/opencode-synced
+git checkout integration
+bun install && bun run build
+```
+
+Then reference the checkout by absolute path:
+
+```jsonc
+// opencode v1
+{ "plugin": ["/Users/you/.local/share/opencode-synced"] }
+
+// opencode v2
+{ "plugins": ["/Users/you/.local/share/opencode-synced"] }
+```
+
+Rebuild (`bun run build`) after pulling new commits.
+
+On v2, use the `opencode_sync` tool for sync operations (for example ask opencode to call
+`opencode_sync` with `{"command":"status"}`). The `/sync-*` slash commands exist on v1 only.
+
+## Quick start
+
+**First machine** (creates a private repository named `my-opencode-config` by default):
+
+- v1: `/sync-init`
+- v2: `opencode_sync` with `{"command":"init"}`
+
+**Every additional machine** (clones the repository and applies it; local overrides are preserved):
+
+- v1: `/sync-link`
+- v2: `opencode_sync` with `{"command":"link"}`
+
+Restart opencode afterwards. Use `/sync-link my-config` (or `{"command":"link","repo":"my-config"}`) when
+auto-detection does not find your repository, and `/sync-init my-org/team-config` for an organization.
+
+### Non-GitHub remotes
+
+Create the remote first and pass its URL: `/sync-init ssh://git@git.example.com/team/opencode-config.git`.
+HTTPS, `ssh://`, SCP-style SSH, `file://` and absolute local bare-repo paths are accepted. Authentication is
+delegated to Git; credentials embedded in URLs are rejected. Privacy cannot be verified for non-GitHub
+hosts, so secrets, prompt history and sessions fail closed until you acknowledge the remote is private.
+The acknowledgement is fingerprinted in local `sync-state.json` and is invalidated if the URL changes.
+
+## Configuration
+
+The shared settings live in `~/.config/opencode/opencode-synced.jsonc` and are themselves synced.
 
 ```jsonc
 {
-  "$schema": "https://opencode.ai/config.json",
-  "plugin": ["opencode-synced"],
-}
-```
-
-For opencode v2:
-
-```jsonc
-{
-  "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-synced"],
-}
-```
-
-opencode does not auto-update plugins. To update, modify the version number in your config file.
-
-On v2, use the `opencode_sync` tool for sync operations. The `/sync-*` slash
-commands are available on v1 only. V2 cannot display a slash command's direct
-result without placing it in the model's prompt queue, which could trigger
-another operation. For example, ask OpenCode to call `opencode_sync` with
-`{"command":"status"}` to inspect the current state.
-
-## Configure
-
-### First machine (create new sync repo)
-
-On v1, run `/sync-init` to create a new sync repo. On v2, ask OpenCode to call
-`opencode_sync` with `{"command":"init"}`:
-
-1. Detects your GitHub username
-2. Creates a private repo (`my-opencode-config` by default)
-3. Clones the repo and pushes your current config
-
-### Additional machines (link to existing repo)
-
-On v1, run `/sync-link` to connect to your existing sync repo. On v2, ask
-OpenCode to call `opencode_sync` with `{"command":"link"}`:
-
-1. Searches your GitHub for common sync repo names (prioritizes `my-opencode-config`)
-2. Clones and applies the synced config
-3. **Overwrites local config** with synced content (preserves your local overrides file)
-
-If auto-detection fails, specify the repo name with `/sync-link my-opencode-config`
-on v1 or `{"command":"link","repo":"my-opencode-config"}` on v2.
-
-After linking, restart opencode to apply the synced settings.
-
-### Pre-created non-GitHub remote
-
-Automatic creation and discovery remain GitHub-only. For GitLab, a self-hosted forge, or another
-Git server, create the remote first and pass its URL explicitly:
-
-```text
-/sync-init ssh://git@git.example.com/team/opencode-config.git
-/sync-link ssh://git@git.example.com/team/opencode-config.git
-```
-
-HTTPS, `ssh://`, SCP-style SSH (`git@host:team/repo.git`), `file://`, and absolute local bare
-repository paths are accepted. `/sync-init <url>` seeds a pre-created empty remote; use
-`/sync-link <url>` for a remote that already contains synced config. Set `repo.branch` explicitly
-when the remote's default branch cannot be detected.
-
-Authentication is delegated to Git. Configure a credential helper or SSH agent; embedded URL
-credentials, query parameters, and fragments are rejected so tokens cannot enter status output,
-logs, Git config, or the synced configuration file. Absolute local remotes are useful for testing
-or same-machine workflows but are not portable across computers.
-
-GitHub repository visibility is verified through `gh`. Other providers do not expose a common
-privacy check, so secrets, prompt history, and sessions fail closed by default. After independently
-confirming the exact remote is private, explicitly acknowledge it when enabling secrets. The
-acknowledgement is fingerprinted in local `sync-state.json`; it is not synced and is invalidated if
-the remote URL changes.
-
-### Custom repo name or org
-
-You can specify a custom repo name or use an organization:
-
-- `/sync-init` - Uses `{your-username}/my-opencode-config`
-- `/sync-init my-config` - Uses `{your-username}/my-config`
-- `/sync-init my-org/team-config` - Uses `my-org/team-config`
-
-<details>
-<summary>Manual configuration</summary>
-
-Create `~/.config/opencode/opencode-synced.jsonc`:
-
-```jsonc
-{
-  "repo": {
-    // Use owner/name for GitHub automation, or url for a pre-created remote.
-    "url": "ssh://git@git.example.com/your-org/opencode-config.git",
-    "branch": "main",
-  },
+  "repo": { "url": "git@github.com:you/my-opencode-config.git", "branch": "main" },
+  "mode": "sync",                  // or "pull-only"
+  "pullMode": "replace",           // or "merge"
+  "autoSync": { "enabled": true, "intervalSec": 300, "push": true, "pull": true },
   "includeSecrets": false,
   "includeMcpSecrets": false,
   "includeSessions": false,
-  "sessionBackend": {
-    "type": "git",
-    "turso": {
-      "syncIntervalSec": 15,
-      "autoSetup": true,
-    },
-  },
   "includePromptStash": false,
   "includeModelFavorites": true,
   "includeOpencodeSkills": true,
   "includeAgentsDir": true,
-  "pullMode": "replace",
-  "mode": "sync",
-  "modelRemap": {},
-  "autoSync": { "enabled": false, "intervalSec": 300, "push": true, "pull": true },
+  "pushGuard": true,
   "openChamber": { "enabled": false },
-  "extraSecretPaths": [],
+  "modelRemap": {},
   "extraConfigPaths": [],
+  "extraSecretPaths": [],
+  "skipConfigPaths": []
 }
 ```
 
-</details>
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `mode` | `sync` | `pull-only` machines receive config and never push. |
+| `pullMode` | `replace` | `replace` makes synced directories mirror the repo (local-only files are deleted); `merge` keeps local-only files. |
+| `autoSync` | off | Timer-based pull and push. `intervalSec` is clamped to at least 30. |
+| `includeSecrets` | `false` | Sync `auth.json` and `mcp-auth.json`. Private repositories only. |
+| `includeMcpSecrets` | `false` | Allow MCP keys inside `opencode.json` to be committed. Requires `includeSecrets`. |
+| `includeSessions` / `includePromptStash` | `false` | Opt-in, private repositories only, require `includeSecrets`. |
+| `includeModelFavorites` | `true` | Sync `~/.local/state/opencode/model.json`. |
+| `includeOpencodeSkills` | `true` | Sync `~/.config/opencode/skills/`. |
+| `includeAgentsDir` | `true` | Sync `~/.agents/`. It may hold private instructions; review before syncing. |
+| `pushGuard` | `true` | Refuse to push when a secret is found in the files being synced. |
+| `extraConfigPaths` | `[]` | Extra files or folders to sync (relative paths resolve from the config directory). |
+| `skipConfigPaths` | `[]` | Names this machine never pulls or pushes. |
 
-### Synced paths (default)
+### Synced paths
 
-- `~/.config/opencode/opencode.json` and `opencode.jsonc`
-- `~/.config/opencode/AGENTS.md`
-- `~/.config/opencode/agent/`, `command/`, `mode/`, `tool/`, `themes/`, `plugin/`, `skills/`
+- `opencode.json` and `opencode.jsonc`, `AGENTS.md`
+- `agent/`, `agents/`, `command/`, `commands/`, `mode/`, `tool/`, `themes/`, `plugin/`, `plugins/`, `skills/`
 - `~/.agents/`
-- `~/.local/state/opencode/model.json` (model favorites)
-- Any additional paths in `extraConfigPaths` (allowlist, files or folders). Relative paths resolve from `$XDG_CONFIG_HOME/opencode` (normally `~/.config/opencode`). You do not need to include default paths like `~/.config/opencode/skills` or `~/.agents`.
+- `~/.local/state/opencode/model.json`
+- Anything listed in `extraConfigPaths`
 
-`~/.agents/` is enabled by default and may contain instructions or skills you consider private.
-Review it before syncing, keep the sync repository private when needed, or set
-`"includeAgentsDir": false` to opt out.
+## Per-machine configuration
 
-### Pull mode
+Three local-only mechanisms keep machine differences out of the shared repository.
 
-`pullMode` controls how `/sync-pull` (and the startup pull) applies synced **directories**:
+### Overrides: `opencode-synced.overrides.jsonc`
 
-- `"replace"` (default): each synced directory is replaced by the repo copy, so files that exist
-  only on this machine inside that directory (for example a local-only agent, command or plugin)
-  are deleted.
-- `"merge"`: repo files are copied over local ones and files that exist only locally are left in
-  place. Files deleted in the repo are not deleted locally either.
+```jsonc
+// ~/.config/opencode/opencode-synced.overrides.jsonc (never synced)
+{
+  "mcp": { "my-server": { "type": "remote", "url": "http://localhost:3000/mcp" } },
+  "provider": { "omniroute": { "options": { "baseURL": "http://localhost:20128/v1" } } }
+}
+```
 
-### Pull-only mode
+Overrides are merged into the runtime config and re-applied after every pull. On opencode v2 the plugin
+applies `mcp`, `agent`, `model` and `provider` overrides (see [docs/v2.md](docs/v2.md)). Values may use
+`{env:NAME}` or `{file:/path}` references; a missing or empty reference disables that MCP server instead
+of sending an empty value.
 
-Set `"mode": "pull-only"` on machines that should only receive config, such as a headless
-server, a shared machine or an appliance. In this mode:
+**MCP secret scrubbing.** If `opencode.json` contains MCP secrets (`mcp.*.headers`,
+`mcp.*.oauth.clientSecret`), the plugin moves the values into the overrides file and leaves
+`{env:...}` placeholders in the synced config. Variable names follow `opencode_mcp_<SERVER>_<HEADER>`
+(or the header name itself when it already looks like an env var).
 
-- startup and `/sync-pull` still fetch and apply remote changes;
-- startup never stages or pushes this machine's config, and `push` and `secrets-push` return a
-  "skipped" message instead of committing;
-- `status` shows `Mode: pull-only`.
+### Local pin: `opencode-synced.local.jsonc`
 
-The default is `"mode": "sync"`. A read-only deploy key on the remote is a good complement, since it
-makes an accidental push impossible at the Git level as well.
-
-### Model remap
-
-Agent and command files often pin a `model:` that only exists on some machines. Set `modelRemap`
-in `opencode-synced.jsonc` to translate those values per machine:
+A file next to the shared settings that is never synced and takes precedence over them (merged one
+level deep, so a pinned `autoSync` object changes only the keys it lists). Use it when one
+machine must behave differently from the rest, for example a server that should only pull:
 
 ```jsonc
 {
-  "modelRemap": {
-    "some-provider/some-model": "other-provider/other-model"
+  "mode": "pull-only",
+  "autoSync": { "enabled": true, "intervalSec": 300, "pull": true, "push": false },
+  "skipConfigPaths": ["opencode.json", "AGENTS.md", "agents", "plugins"]
+}
+```
 
-### OpenChamber preferences
+### Skip list: `skipConfigPaths`
 
-If you use [OpenChamber](https://github.com/openchamber/openchamber) as the opencode UI, its settings
-can be synced too. This is off by default:
+Top-level names inside the config directory that this machine neither pulls nor pushes. Use it for files
+the host application owns.
+
+### Machine blocks in `AGENTS.md`
+
+Tools such as squeez rewrite a marked block at the top of `AGENTS.md` on every session. The block is
+per-machine state, so the plugin strips it on push and restores this machine's own block on pull.
+Without this, every machine looks permanently changed and auto sync stops on divergence.
+
+## Automatic sync
+
+```jsonc
+{ "autoSync": { "enabled": true, "intervalSec": 300, "push": true, "pull": true } }
+```
+
+- By default config syncs when opencode starts and when you run pull or push. Enable `autoSync` for a
+  timer on long-running servers.
+- A pass never overwrites unpushed local edits. It stages your config first; if the remote also changed it
+  stops, leaves your files alone and shows one notice asking you to pull or push yourself.
+- It does nothing while another sync is running. Pulled changes still need an opencode restart.
+- `opencode-synced.jsonc` is synced, so enabling this on one machine enables it on the others at their
+  next pull (a local pin can opt a machine out).
+
+## Pull-only machines
+
+Set `"mode": "pull-only"` on machines that should only receive config: a headless server, a shared
+computer or an appliance.
+
+- Startup, timer and manual pulls still apply remote changes.
+- Nothing from this machine is staged or pushed; `push` returns a "skipped" message.
+- `status` shows `Mode: pull-only`. A read-only deploy key on the remote makes accidental pushes
+  impossible at the Git level too.
+
+**Appliances that own their configuration.** Some hosts (for example a Home Assistant add-on) generate
+their own `opencode.json`, plugin list and agents and ignore or overwrite files placed in the config
+directory. For these, combine `pull-only` with `skipConfigPaths` in a local pin so the plugin keeps the
+clone current and applies only what the host accepts (commands, overrides), and let a small startup hook
+translate the rest. Plugins cannot be added by sync on such hosts because the runtime builds its plugin
+list before any plugin runs.
+
+## OpenChamber preferences
+
+If you use [OpenChamber](https://github.com/openchamber/openchamber), a safe subset of its settings can be
+synced. Off by default:
 
 ```jsonc
 {
   "openChamber": {
     "enabled": true,
-    // optional: replace the default field list, "*" at the end is a prefix wildcard
-    "include": ["darkThemeId", "lightThemeId", "notifyOn*", "favoriteModels", "fontSize"],
-    // optional: never sync these
-    "exclude": ["customProviderIcons"],
-    // optional: defaults to <config dir>/openchamber/preferences.json
-    "path": "~/.config/openchamber/preferences.json"
+    "include": ["darkThemeId", "lightThemeId", "notifyOn*", "favoriteModels"], // optional; trailing * is a prefix wildcard
+    "exclude": ["customProviderIcons"],                                       // optional
+    "path": "~/.config/openchamber/preferences.json"                         // optional
   }
 }
 ```
 
-- On pull, the `model:` frontmatter key of markdown files in `agent/`, `agents/`, `command/`,
-  `commands/`, `mode/` and `modes/`, and the `model` and `small_model` values in
-  `opencode.json(c)`, are rewritten to the local value.
-- On push, the mapping is reversed, so the repository keeps the canonical value. If two canonical
-  values map to the same local value, that local value is left as is on push.
-- A `#variant` suffix is preserved when only the base model is mapped.
-- Only exact model strings are replaced. Prompt bodies and other keys are never touched.
-
-### Automatic sync
-
-By default config is synced when opencode starts (and when you run pull or push). On a long-running
-opencode server that can leave machines diverged for days. Set `autoSync` to also sync on a timer:
-
-```jsonc
-{
-  "autoSync": { "enabled": true, "intervalSec": 300, "push": true, "pull": true }
-}
-```
-
-- `intervalSec` defaults to 300 and is clamped to at least 30.
-- `push`: commit and push local config changes. `pull`: apply remote changes.
-- A pass never overwrites unpushed local edits. It stages your local config first, and if the remote
-  also changed it stops, leaves your files alone, and shows one notice asking you to run pull or push
-  yourself. Resolve it and the next pass continues.
-- It does nothing while another sync is running, and pulled changes still need an opencode restart.
-- `opencode-synced.jsonc` is itself synced, so enabling this on one machine enables it on the others
-  at their next pull.
-- The Turso `syncIntervalSec` setting is separate and only applies to session sync.
 OpenChamber stores `preferences.json` as `{ "fields": { "<name>": { "value": ..., "updatedAt": ... } } }`.
-Fields are merged one by one and the **newest `updatedAt` wins**, in both directions, so two machines never
-overwrite each other's unrelated settings.
+Fields merge one by one and the newest `updatedAt` wins in both directions, so machines never overwrite each
+other's unrelated settings.
 
-- Default fields: themes, notification settings, favourite and hidden models, favourite agents,
-  collapsed model providers, custom provider icons, and a few behaviour toggles. Selected and recent
-  models, projects and everything else stay local unless you add them to `include`.
-- Field names that look like credentials (`token`, `secret`, `password`, `credential`, `private`,
-  `api key`, `vapid`, `identity`) are never synced, even if listed in `include`.
-- Per-device `surfaces` data (for example a theme imported on one machine) is never written to the repo
-  and is preserved locally on pull.
-- The repo copy lives at `config/openchamber/preferences.json`. The local file is only changed when a
-  repo field is newer; it is written atomically, keeps its permissions, and a one-time
-  `preferences.json.pre-opencode-synced` backup is kept. A missing local file is never created, a
-  malformed file is skipped, and a `version` mismatch skips the merge.
-- Other OpenChamber files (relay identity, GitHub auth, git identities, projects, chat history,
-  search index) are never read.
+- Default fields: themes, notification settings, favorite and hidden models, favorite agents, collapsed
+  model providers, custom provider icons and a few behavior toggles. Selected and recent models, projects
+  and everything else stay local unless you add them to `include`.
+- Field names that look like credentials (`token`, `secret`, `password`, `credential`, `private`, `api key`,
+  `vapid`, `identity`) are never synced, even if listed.
+- Per-device `surfaces` data is never written to the repository and is preserved locally on pull.
+- The repository copy lives at `config/openchamber/preferences.json`. Local writes are atomic, keep file
+  permissions and leave a one-time `preferences.json.pre-opencode-synced` backup. A missing local file is
+  never created; a malformed file or a `version` mismatch skips the merge.
+- No other OpenChamber files (identity, GitHub auth, projects, chat history) are ever read.
 
-Disable default directory sync by setting:
-- `"includeOpencodeSkills": false` to skip `~/.config/opencode/skills/`
-- `"includeAgentsDir": false` to skip `~/.agents/`
+## Model remap
 
-### Secrets (private repos only)
-
-Enable secrets with `/sync-enable-secrets` or set `"includeSecrets": true`:
-
-- `~/.local/share/opencode/auth.json`
-- `~/.local/share/opencode/mcp-auth.json`
-- Any extra paths in `extraSecretPaths` (allowlist, files or folders). Relative paths resolve from `$XDG_CONFIG_HOME/opencode` (normally `~/.config/opencode`).
-
-MCP API keys stored inside `opencode.json(c)` are **not** committed by default. To allow them
-in a private repo, set `"includeMcpSecrets": true` (requires `includeSecrets`).
-
-### Sessions (private repos only)
-
-Session sync remains opt-in via `"includeSessions": true` (and requires `"includeSecrets": true`).
-Session backend defaults to Git for backward compatibility. Turso is recommended for users running
-multiple active machines concurrently.
+Agent and command files often pin a `model:` that exists on only some machines. Translate per machine:
 
 ```jsonc
-{
-  "repo": { ... },
-  "includeSecrets": true,
-  "includeSessions": true,
-  "sessionBackend": {
-    "type": "git", // or "turso"
-    "turso": {
-      "database": "my-opencode-config-sessions", // optional
-      "url": "libsql://...", // optional
-      "syncIntervalSec": 15, // default 15
-      "autoSetup": true, // default true
-    },
-  },
-}
+{ "modelRemap": { "some-provider/some-model": "other-provider/other-model" } }
 ```
 
-#### Git backend (`sessionBackend.type = "git"`, default)
+- On pull, the `model:` frontmatter of markdown files in `agent(s)/`, `command(s)/`, `mode(s)/` and the
+  `model` and `small_model` values in `opencode.json(c)` are rewritten to the local value.
+- On push the mapping is reversed so the repository keeps the canonical value. If two canonical values
+  map to the same local value, that value is left as is on push.
+- A `#variant` suffix is preserved. Only exact model strings are replaced; prompt bodies are never touched.
 
-Best-effort session artifact sync via Git paths:
+## Secrets
 
-- `~/.local/share/opencode/opencode.db`
-- `~/.local/share/opencode/opencode.db-wal` and `~/.local/share/opencode/opencode.db-shm`
-- `~/.local/share/opencode/storage/session/`
-- `~/.local/share/opencode/storage/message/`
-- `~/.local/share/opencode/storage/part/`
-- `~/.local/share/opencode/storage/session_diff/`
+Secrets never go into the repository by default.
 
-This mode can conflict with concurrent writers.
-`/sync-link` restores the repo's session snapshot on a new machine. On an already linked machine,
-`/sync-pull` reapplies that snapshot even when Git has no new commits, replacing local session
-artifacts. Restart opencode after either command to load the restored sessions.
+- **MCP keys** in `opencode.json` are scrubbed into the local overrides file (see above).
+- **`includeSecrets`** (private repositories only) syncs `auth.json` and `mcp-auth.json`, plus anything in
+  `extraSecretPaths`.
+- **Push guard.** Before every push the plugin scans the files it would copy and refuses when it finds known
+  secret values, common token shapes (`ghp_`, `sk-`, `AKIA`, JWTs, private keys, `Bearer <literal>`),
+  secret-named keys with random-looking values or high-entropy tokens in config and script files. Add
+  `opencode-synced:allow-secret` to a line to skip it. Disable with `"pushGuard": false` (not recommended).
+- **`scan`** reports findings without printing values.
+- **Infisical** can render secrets into private files that opencode reads with `{file:...}`, so values never
+  appear in prompts, tool output, config files or Git. See [docs/infisical.md](docs/infisical.md).
+- 1Password as a secrets backend is described in [docs/1Password.md](docs/1Password.md).
 
-Large `opencode.db` files and legacy files under `storage/message/` are represented as a small,
-versioned pointer plus 40 MiB parts once they exceed 50 MiB. Parts live in the plugin-owned
-`.opencode-synced/chunks/v1/` namespace. Each pointer records the exact part count, total size,
-file mode, and SHA-256 digest; pulls validate the complete representation before atomically replacing
-the local file or database bundle. Readers continue to accept ordinary unchunked session files.
+## Sessions and prompt stash
 
-The format rejects symlinks, unknown/missing parts, invalid metadata, files larger than 4 GiB, and
-representations with more than 128 parts. The chunk namespace has a versioned ownership marker, so
-cleanup refuses to touch a colliding or corrupt directory.
+Both are opt-in, require a private repository and `includeSecrets`.
 
-If an earlier failed push already committed a file over GitHub's size limit, that blob remains in
-the unpushed commit ancestry even after the working tree is chunked. `opencode-synced` detects this
-and stops instead of rewriting history automatically. The error includes exact commands that first
-create a backup branch and then rebuild only the unpushed commits from the remote branch.
+### Git backend (default)
 
-#### Turso backend (`sessionBackend.type = "turso"`)
+`"includeSessions": true` copies, best effort, `opencode.db` (and `-wal`, `-shm`) and
+`storage/{session,message,part,session_diff}/`. It can conflict with concurrent writers. `link` restores the
+repository snapshot on a new machine; `pull` reapplies it even without new commits. Restart opencode after
+either.
 
-Concurrent-safe snapshot backend for sessions:
+Files above 50 MiB (such as `opencode.db`) are stored as a versioned pointer plus 40 MiB parts under
+`.opencode-synced/chunks/v1/`. Each pointer records part count, size, mode and SHA-256; pulls validate the
+whole representation before atomically replacing the local file. Symlinks, unknown or missing parts, invalid
+metadata, files over 4 GiB and more than 128 parts are rejected. If an earlier failed push already committed a
+file over GitHub's size limit, the plugin stops and prints the exact commands to back up the branch and
+rebuild only the unpushed commits.
 
-- Session artifacts are **not** synced through Git paths.
-- Config + secrets continue using the normal Git sync flow.
-- Startup performs a Turso session pull before regular config sync.
-- Background loop runs `pull -> push -> pull` on the configured interval.
-- Manual `/sync-pull` and `/sync-push` trigger a foreground session sync cycle too.
+### Turso backend
 
-Turso setup is machine-local and idempotent:
+`"sessionBackend": { "type": "turso" }` is the concurrent-safe option for several active machines. Session
+artifacts bypass Git; config and secrets still use the normal flow. Startup pulls sessions first, and a
+background loop runs pull, push, pull on `turso.syncIntervalSec` (default 15). Setup is machine-local and
+idempotent: it installs the Turso CLI if needed, logs in headlessly, creates or reuses the database and token
+and stores credentials in a `0600` file outside the repository.
 
-- Auto-installs Turso CLI when needed (best effort).
-- Runs headless Turso login flow when needed.
-- Creates/reuses the Turso database + token.
-- Stores credentials in a local machine-only file (`0600`) outside the sync repo.
+### Prompt stash
 
-After pulling session changes, restart opencode to ensure the latest session state is loaded.
+`"includePromptStash": true` syncs `~/.local/state/opencode/prompt-stash.jsonl` and `prompt-history.jsonl`.
 
-### Prompt Stash (private repos only)
-
-Sync your stashed prompts and prompt history across machines by setting `"includePromptStash": true`. This requires `includeSecrets` to also be enabled since prompts may contain sensitive data.
-
-```jsonc
-{
-  "repo": { ... },
-  "includeSecrets": true,
-  "includePromptStash": true
-}
-```
-
-Synced prompt data:
-
-- `~/.local/state/opencode/prompt-stash.jsonl` - Stashed prompts
-- `~/.local/state/opencode/prompt-history.jsonl` - Prompt history
-
-## Overrides
-
-Create a local-only overrides file at:
-
-```
-~/.config/opencode/opencode-synced.overrides.jsonc
-```
-
-Overrides are merged into the runtime config and re-applied to `opencode.json(c)` after pull.
-
-### MCP secret scrubbing
-
-If your `opencode.json(c)` contains MCP secrets (for example `mcp.*.headers` or `mcp.*.oauth.clientSecret`), opencode-synced will automatically:
-
-1. Move the secret values into `opencode-synced.overrides.jsonc` (local-only).
-2. Replace the values in the synced config with `{env:...}` placeholders.
-
-This keeps secrets out of the repo while preserving local behavior. On other machines, set the matching environment variables (or add local overrides).
-If you want MCP secrets committed (private repos only), set `"includeMcpSecrets": true` alongside `"includeSecrets": true`.
-
-Env var naming rules:
-
-- If the header name already looks like an env var (e.g. `CONTEXT7_API_KEY`), it is used directly.
-- Otherwise: `opencode_mcp_<SERVER>_<HEADER>` (non-alphanumerics become `_`).
-- OAuth client secrets use `opencode_mcp_<SERVER>_OAUTH_CLIENT_SECRET`.
-
-## Usage
+## Commands and tools
 
 | Command | Description |
-|---------|-------------|
-| `/sync-init` | Create a new sync repo (first machine) |
-| `/sync-link` | Link to existing sync repo (additional machines) |
-| `/sync-status` | Show repo status and last sync times |
-| `/sync-pull` | Fetch and apply remote config |
-| `/sync-push` | Commit and push local changes |
-| `/sync-enable-secrets` | Enable secrets sync (private repos only) |
-| `/sync-sessions-backend <git\|turso>` | Switch session backend |
-| `/sync-sessions-setup-turso` | Install/auth/provision Turso on this machine |
-| `/sync-sessions-migrate-turso` | Bootstrap + switch from Git session sync to Turso |
-| `/sync-sessions-cleanup-git` | Remove deprecated Git session artifacts after migration |
-| `/sync-resolve` | Auto-resolve uncommitted changes using AI |
+| --- | --- |
+| `/sync-init` | Create a new sync repository (first machine). |
+| `/sync-link` | Link to an existing repository (additional machines). |
+| `/sync-status` | Repository status, drift and last sync times. |
+| `/sync-pull` | Fetch and apply remote config. |
+| `/sync-push` | Commit and push local changes. |
+| `/sync-enable-secrets` | Enable secrets sync (private repositories only). |
+| `/sync-sessions-backend <git\|turso>` | Switch session backend. |
+| `/sync-sessions-setup-turso` | Install, authenticate and provision Turso on this machine. |
+| `/sync-sessions-migrate-turso` | Bootstrap and switch from Git to Turso sessions. |
+| `/sync-sessions-cleanup-git` | Remove deprecated Git session artifacts after migration. |
+| `/sync-resolve` | Resolve uncommitted changes in the clone using AI. |
 
-### Drift and dry runs
+On v2 the same operations are available through the `opencode_sync` tool (`init`, `link`, `status`, `pull`,
+`push`, `settings`, `set-setting`, `overrides`, `set-overrides`, `scan`, and so on).
 
-`status` also compares this machine with the repo:
-
-- `Local changes:` how many synced files differ from what the repo holds, so unpushed edits show up
-  even though `Working tree` (the state of the plugin's own clone) says `clean`.
-- `Remote:` whether the remote has commits you have not pulled, or you have commits not pushed.
-
-`pull` and `push` accept `dryRun: true` (for example `{"command":"push","dryRun":true}` on opencode
-v2) to list what would change without changing anything. A push dry run stages your local config
-into a throwaway clone, so it uses the same logic as a real push and never touches the sync repo, your
-config or the overrides file. Real runs now end with the same per-file summary, for example
-`2 files: 1 updated, 1 added`.
-
-Dry runs and `Local changes` cover `config/` and `state/` only; session data and secret files are never
+**Drift and dry runs.** `status` compares this machine with the repository: `Local changes:` counts synced
+files that differ from the repo, and `Remote:` shows unpulled or unpushed commits. `pull` and `push` accept
+`dryRun: true` to list what would change without changing anything; a push dry run stages into a throwaway
+clone so it uses the real push logic and never touches your repository, config or overrides. Real runs end
+with a per-file summary such as `2 files: 1 updated, 1 added`. Session data and secret files are never
 compared or printed.
 
-<details>
-<summary>Manual sync (without slash commands)</summary>
+## Headless CLI and settings UI
 
-### Trigger a sync
-
-Restart opencode to run the startup sync flow (pull remote, apply if changed, push local changes if needed).
-
-### Check status
-
-Inspect the local repo directly:
+For cron jobs, SSH sessions and appliance hooks:
 
 ```bash
-cd ~/.local/share/opencode/opencode-synced/repo
-git status
-git log --oneline -5
+node scripts/sync-cli.mjs status
+node scripts/sync-cli.mjs pull --dry-run
+node scripts/sync-cli.mjs set-setting key=autoSync.enabled value=true
+node scripts/sync-cli.mjs overrides
+node scripts/sync-cli.mjs set-overrides 'patch={"mcp":{"old-server":null}}'
+node scripts/sync-cli.mjs scan
 ```
 
-</details>
-
-## Recovery
-
-If the sync repo has uncommitted changes, you can:
-
-1. **Auto-resolve using AI**: Run `/sync-resolve` to let AI analyze and decide whether to commit or discard the changes
-2. **Manual resolution**: Navigate to the repo and resolve manually:
+For a visual menu with a checkbox for every sync option, an overrides editor and Status, Pull and Push
+buttons:
 
 ```bash
-cd ~/.local/share/opencode/opencode-synced/repo
-git status
-git pull --rebase
+node scripts/sync-settings-ui.mjs --port 4877 --open
 ```
 
-Then re-run `/sync-pull` or `/sync-push`.
+The UI binds to `127.0.0.1` only and mutations require a per-run token embedded in the page. Restart
+opencode after changing settings.
+
+## Troubleshooting and recovery
+
+| Symptom | Likely cause and fix |
+| --- | --- |
+| "both changed" notice | Local edits and a remote change collided. Run pull or push yourself; the next pass continues. |
+| Status says clone has uncommitted changes | Run `/sync-resolve`, or `cd ~/.local/share/opencode/opencode-synced/repo && git status && git pull --rebase`, then pull or push again. |
+| Pulled config does not apply | Restart opencode. Plugin-applied overrides are read once at server start. |
+| Push refused | The push guard found a secret. Run `scan`, move the value to an override or a secret file, and push again. |
+| Machine never pulls | Check `Mode:` in `status`; a `pull-only` machine with `autoSync.pull: false` never pulls. |
+| Plugin missing on an appliance | The host builds its plugin list from its own options; add the plugin there. |
+
+Manual trigger: restart opencode to run the startup flow, or run the commands above.
 
 ## Removal
 
-<details>
-<summary>How to completely remove and delete opencode-synced</summary>
-
-Run this one-liner to remove the plugin from your config, delete local sync files, and delete the GitHub repository:
-
-```bash
-bun -e '
-  const fs = require("node:fs"), path = require("node:path"), os = require("node:os"), { spawnSync } = require("node:child_process");
-  const isWin = os.platform() === "win32", home = os.homedir();
-  const configDir = isWin ? path.join(process.env.APPDATA, "opencode") : path.join(home, ".config", "opencode");
-  const dataDir = isWin ? path.join(process.env.LOCALAPPDATA, "opencode") : path.join(home, ".local", "share", "opencode");
-  ["opencode.json", "opencode.jsonc"].forEach(f => {
-    const p = path.join(configDir, f);
-    if (fs.existsSync(p)) {
-      const c = fs.readFileSync(p, "utf8"), u = c.replace(/"opencode-synced"\s*,?\s*/g, "").replace(/,\s*\]/g, "]");
-      if (c !== u) fs.writeFileSync(p, u);
-    }
-  });
-  const scp = path.join(configDir, "opencode-synced.jsonc");
-  if (fs.existsSync(scp)) {
-    try {
-      const c = JSON.parse(fs.readFileSync(scp, "utf8").replace(/\/\/.*/g, ""));
-      if (c.repo?.owner && c.repo?.name) {
-        const res = spawnSync("gh", ["repo", "delete", `${c.repo.owner}/${c.repo.name}`, "--yes"], { stdio: "inherit" });
-        if (res.status !== 0) console.log("\nNote: Repository delete failed. If it is a permission error, run: gh auth refresh -s delete_repo\n");
-      }
-    } catch (e) {}
-  }
-  [scp, path.join(configDir, "opencode-synced.overrides.jsonc"), path.join(dataDir, "sync-state.json"), path.join(dataDir, "opencode-synced")].forEach(p => {
-    if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
-  });
-  console.log("opencode-synced removed.");
-'
-```
-
-### Manual steps
-1. Remove `"opencode-synced"` from the `plugin` array in `~/.config/opencode/opencode.json` (or `.jsonc`; v2 uses the `plugins` key).
-2. Delete the local configuration and state:
+1. Remove the plugin entry from `plugin` (v1) or `plugins` (v2) in `~/.config/opencode/opencode.json(c)`.
+2. Delete local configuration and state:
    ```bash
-   rm ~/.config/opencode/opencode-synced.jsonc
-   rm ~/.local/share/opencode/sync-state.json
+   rm ~/.config/opencode/opencode-synced.jsonc ~/.config/opencode/opencode-synced.overrides.jsonc
+   rm -f ~/.config/opencode/opencode-synced.local.jsonc
+   rm -f ~/.local/share/opencode/sync-state.json
    rm -rf ~/.local/share/opencode/opencode-synced
    ```
-3. (Optional) Delete the backup repository on GitHub via the web UI or `gh repo delete`.
-
-</details>
+3. Optionally delete the backup repository on GitHub (`gh repo delete`). This is not done for you.
 
 ## Development
 
-- `bun run build`
-- `bun run test`
-- `bun run lint`
-
-## Codex Environment
-
-This repo includes a shared Codex local environment at:
-
-- `.codex/environments/environment.toml`
-- `scripts/setup-env.sh`
-- `scripts/e2e/github_two_instance.py`
-
-### Setup behavior
-
-The Codex environment just invokes `scripts/setup-env.sh`. Setup does:
-
-- `bun install` (idempotent)
-- creates runtime folders under `.memory/`
-- clones upstream opencode into `.memory/opencode-upstream/opencode` **only if missing**
-
-The upstream clone is local-only and is not auto-updated by setup.
-
-### Actions
-
-The environment exposes these actions in Codex:
-
-- `Check` -> `bun run check`
-- `Test` -> `bun test`
-- `Build` -> `bun run build`
-- `E2E GitHub (2 instances)` -> `python3 scripts/e2e/github_two_instance.py`
-
-### End-to-end test harness
-
-Run manually:
-
 ```bash
-python3 scripts/e2e/github_two_instance.py
+bun install
+bun run build      # compile to dist/
+bun run test       # unit tests
+bun run lint
 ```
 
-Helpful options:
+Project docs: [docs/v2.md](docs/v2.md) (v1 and v2 support), [docs/infisical.md](docs/infisical.md),
+[docs/1Password.md](docs/1Password.md), [RELEASE.md](RELEASE.md), [CHANGELOG.md](CHANGELOG.md).
 
-```bash
-python3 scripts/e2e/github_two_instance.py --help
-python3 scripts/e2e/github_two_instance.py --preflight-only
-python3 scripts/e2e/github_two_instance.py --keep-failed-repo
-```
+**End-to-end harness.** `python3 scripts/e2e/github_two_instance.py` runs two isolated opencode instances
+against an ephemeral private GitHub repository and writes artifacts to `.memory/e2e/runs/<run-id>/`
+(`--preflight-only` and `--keep-failed-repo` are available). `mise run local-pack-test` installs a packed
+tarball into opencode's cache to test the artifact that would be published.
 
-The harness runs two isolated opencode instances, uses a unique ephemeral private GitHub repo,
-and writes artifacts to `.memory/e2e/runs/<run-id>/`.
+## Credits and license
 
-### Local testing (production-like)
-
-To test the same artifact that would be published, install from a packed tarball
-into opencode's cache:
-
-```bash
-mise run local-pack-test
-```
-
-Then set `~/.config/opencode/opencode.json` to use:
-
-```jsonc
-{
-  "plugin": ["opencode-synced"]
-}
-```
-
-Restart opencode to pick up the cached install.
-
-
-## Prefer a CLI version?
-
-I stumbled upon [opencodesync](https://www.npmjs.com/package/opencodesync) while publishing this plugin.
+Created by [Ian Hildebrand](https://github.com/iHildy/opencode-synced); this fork is maintained by
+[Rahul Sharma](https://github.com/Rahulsharma0810). A command-line-only alternative exists:
+[opencodesync](https://www.npmjs.com/package/opencodesync). Released under the [MIT License](LICENSE).
