@@ -664,6 +664,45 @@ describe('auto sync', () => {
       expect(await runCycle(root, 'machine-b')).toBe('idle');
     });
   }, 90_000);
+  it('pull-only timer pulls apply the machine model remap like a manual pull', async () => {
+    await withIsolatedEnvironment(async (root) => {
+      const testShell = createTestShell();
+      const remotePath = path.join(root, 'sync-remote.git');
+      await testShell`git init --bare ${remotePath}`.quiet();
+      useIsolatedHome(path.join(root, 'machine-a'));
+      const aLocations = resolveSyncLocations();
+      await fs.mkdir(aLocations.configRoot, { recursive: true });
+      const aConfig = path.join(aLocations.configRoot, 'opencode.json');
+      await fs.writeFile(aConfig, '{"model":"canon/model"}\n', 'utf8');
+      await createSyncService({ client: createClient(), $: testShell }).init({
+        repo: remotePath,
+        branch: 'main',
+      });
+      useIsolatedHome(path.join(root, 'machine-b'));
+      const bLocations = resolveSyncLocations();
+      const bConfig = path.join(bLocations.configRoot, 'opencode.json');
+      await createSyncService({ client: createClient(), $: testShell }).link({
+        repo: remotePath,
+        branch: 'main',
+      });
+      const linked = await loadSyncConfig(bLocations);
+      if (!linked) throw new Error('Expected sync config.');
+      await writeSyncConfig(bLocations, {
+        ...linked,
+        mode: 'pull-only',
+        modelRemap: { 'canon/model': 'local/model' },
+        autoSync: { enabled: true, push: false },
+      });
+      useIsolatedHome(path.join(root, 'machine-a'));
+      await fs.writeFile(aConfig, '{"model":"canon/model","theme":"new"}\n', 'utf8');
+      await createSyncService({ client: createClient(), $: testShell }).push();
+      expect(await runCycle(root, 'machine-b')).toBe('pulled');
+      const applied = await fs.readFile(bConfig, 'utf8');
+      expect(applied).toContain('local/model');
+      expect(applied).not.toContain('canon/model');
+      expect(applied).toContain('"new"');
+    });
+  }, 90_000);
   it('respects the pull and push switches', async () => {
     await withIsolatedEnvironment(async (root) => {
       const testShell = createTestShell();

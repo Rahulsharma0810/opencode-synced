@@ -1748,7 +1748,11 @@ export async function runAutoSyncCycle(
     const update = await fetchAndFastForward(ctx.$, repoRoot, branch);
     if (!update.updated) return 'idle';
     log.info('Auto sync pulled remote changes', { branch });
-    await syncRepoToLocal(plan, overrides);
+    await syncRepoToLocal(plan, overrides, {
+      pullMode: config.pullMode,
+      modelRemap: config.modelRemap,
+      openChamber: resolveOpenChamberPlan(config, locations, repoRoot),
+    });
     await options.runSecretsPullIfConfigured(config);
     await updateState(locations, {
       lastPull: new Date().toISOString(),
@@ -1780,7 +1784,11 @@ export async function runAutoSyncCycle(
     const update = await fetchAndFastForward(ctx.$, repoRoot, branch);
     if (!update.updated) return 'idle';
     log.info('Auto sync pulled remote changes', { branch });
-    await syncRepoToLocal(plan, overrides);
+    await syncRepoToLocal(plan, overrides, {
+      pullMode: config.pullMode,
+      modelRemap: config.modelRemap,
+      openChamber: resolveOpenChamberPlan(config, locations, repoRoot),
+    });
     await options.runSecretsPullIfConfigured(config);
     await updateState(locations, {
       lastPull: new Date().toISOString(),
