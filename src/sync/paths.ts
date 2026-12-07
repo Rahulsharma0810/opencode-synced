@@ -222,7 +222,15 @@ export function resolveOpenChamberPlan(
   const localPath = config.openChamber.path
     ? pathApi.resolve(expandHome(config.openChamber.path, locations.xdg.homeDir, platform))
     : pathApi.join(locations.xdg.configDir, 'openchamber', 'preferences.json');
+  const openChamberDir = pathApi.dirname(localPath);
   return {
+    extensions: config.openChamber.extensions
+      ? {
+          localPath: pathApi.join(openChamberDir, 'extensions.json'),
+          repoPath: pathApi.join(repoRoot, 'config', 'openchamber', 'extensions.json'),
+          extensionsDir: pathApi.join(openChamberDir, 'extensions'),
+        }
+      : null,
     localPath,
     repoPath: pathApi.join(repoRoot, 'config', 'openchamber', 'preferences.json'),
     include: config.openChamber.include,

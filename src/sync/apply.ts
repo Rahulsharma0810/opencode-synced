@@ -37,6 +37,7 @@ import {
   remapConfigModels,
   remapMarkdownDirectory,
 } from './model-remap.js';
+import { pullOpenChamberExtensions, pushOpenChamberExtensions } from './openchamber-extensions.js';
 import {
   type OpenChamberPlan,
   pullOpenChamberPreferences,
@@ -102,6 +103,9 @@ export async function syncRepoToLocal(
 
   if (options.openChamber) {
     await pullOpenChamberPreferences(options.openChamber);
+    if (options.openChamber.extensions) {
+      await pullOpenChamberExtensions(options.openChamber.extensions);
+    }
   }
 
   if (overrides && Object.keys(overrides).length > 0) {
@@ -202,6 +206,9 @@ export async function syncLocalToRepo(
   await writeExtraPathManifest(plan, plan.extraSecrets);
   if (options.openChamber) {
     await pushOpenChamberPreferences(options.openChamber);
+    if (options.openChamber.extensions) {
+      await pushOpenChamberExtensions(options.openChamber.extensions);
+    }
   }
   await cleanupUnreferencedChunkStores(plan.repoRoot);
 }

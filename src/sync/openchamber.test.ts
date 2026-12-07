@@ -76,6 +76,7 @@ describe('normalizeOpenChamber', () => {
   it('is disabled by default and cleans invalid values', () => {
     expect(normalizeSyncConfig({}).openChamber).toEqual({
       enabled: false,
+      extensions: false,
       path: undefined,
       include: [],
       exclude: [],
@@ -87,7 +88,13 @@ describe('normalizeOpenChamber', () => {
         include: ['a', 1, ''],
         exclude: 'b',
       })
-    ).toEqual({ enabled: true, path: '~/x.json', include: ['a'], exclude: [] });
+    ).toEqual({
+      enabled: true,
+      extensions: false,
+      path: '~/x.json',
+      include: ['a'],
+      exclude: [],
+    });
     expect(normalizeOpenChamber({ enabled: 'yes' }).enabled).toBe(false);
   });
 });

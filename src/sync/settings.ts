@@ -19,6 +19,7 @@ export const SETTINGS: readonly SettingDefinition[] = [
   { key: 'includeOpencodeSkills', label: 'Skills', description: 'Sync ~/.config/opencode/skills. Skills load lazily (name + description only), so this does not bloat context.', type: 'boolean', group: 'Sync', default: false },
   { key: 'includeAgentsDir', label: 'Home ~/.agents', description: 'Sync the ~/.agents directory.', type: 'boolean', group: 'Sync', default: false },
   { key: 'openChamber.enabled', label: 'OpenChamber preferences', description: 'Sync OpenChamber UI preferences.', type: 'boolean', group: 'Sync', default: false },
+  { key: 'openChamber.extensions', label: 'OpenChamber extensions', description: 'Also sync which OpenChamber extensions are installed (git origin and approved grants). Missing ones are cloned on pull.', type: 'boolean', group: 'Sync', default: false },
   { key: 'autoSync.enabled', label: 'Auto sync on a timer', description: 'Pull/push periodically instead of only at startup.', type: 'boolean', group: 'Auto sync', default: false },
   { key: 'autoSync.pull', label: 'Auto pull', description: 'Apply remote changes automatically.', type: 'boolean', group: 'Auto sync', default: true },
   { key: 'autoSync.push', label: 'Auto push', description: 'Commit and push local changes automatically.', type: 'boolean', group: 'Auto sync', default: true },

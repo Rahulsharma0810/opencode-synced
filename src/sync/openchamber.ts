@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { isPlainObject, pathExists } from './config.js';
+import type { OpenChamberExtensionsPlan } from './openchamber-extensions.js';
 
 /**
  * Syncs a safe subset of OpenChamber's `preferences.json` between machines.
@@ -13,6 +14,7 @@ import { isPlainObject, pathExists } from './config.js';
  */
 
 export interface OpenChamberPlan {
+  extensions?: OpenChamberExtensionsPlan | null;
   localPath: string;
   repoPath: string;
   include: string[];

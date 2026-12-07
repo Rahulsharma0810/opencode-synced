@@ -67,10 +67,13 @@ export interface OpenChamberSettings {
   include?: string[];
   /** Field names (a trailing `*` is a prefix wildcard) that are never synced. */
   exclude?: string[];
+  /** Also sync which extensions are installed (git origin + approved grants). Default false. */
+  extensions?: boolean;
 }
 
 export interface NormalizedOpenChamberSettings {
   enabled: boolean;
+  extensions: boolean;
   path?: string;
   include: string[];
   exclude: string[];
@@ -273,6 +276,7 @@ export function normalizeOpenChamber(input: unknown): NormalizedOpenChamberSetti
   const customPath = typeof settings.path === 'string' ? settings.path.trim() : '';
   return {
     enabled: settings.enabled === true,
+    extensions: settings.extensions === true,
     path: customPath || undefined,
     include: normalizeStringList(settings.include),
     exclude: normalizeStringList(settings.exclude),
