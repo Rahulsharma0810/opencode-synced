@@ -7,7 +7,7 @@ logs or git.
 ## How it works
 
 ```
-Infisical (project i1-1806, env prod)
+Infisical (project <your-project-slug>, env prod)
    │  Universal Auth, read-only "viewer" machine identity, one per machine
    ▼
 infisical-render  ──►  ~/.opencode-secrets/NAME   (0600 files in a 0700 dir)
