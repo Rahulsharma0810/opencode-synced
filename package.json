@@ -39,7 +39,8 @@
     "vitest": "^3.2.4"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json && cp -r src/command dist/command",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && cp -r src/command dist/command && node scripts/write-build-info.mjs",
+    "doctor": "node scripts/sync-cli.mjs doctor",
     "prepack": "bun run build",
     "test": "vitest run",
     "test:watch": "vitest",

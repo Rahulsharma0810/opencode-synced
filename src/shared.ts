@@ -6,6 +6,7 @@ import { SyncCommandError, SyncConfigMissingError } from './sync/errors.js';
 import { resolveSyncLocations } from './sync/paths.js';
 import type { SyncService } from './sync/service.js';
 import { infisicalStatus, renderSecrets } from './sync/infisical.js';
+import { runDoctor } from './sync/doctor.js';
 import { runScanCommand } from './sync/secret-guard.js';
 import { runSettingsCommand } from './sync/settings-commands.js';
 
@@ -134,6 +135,7 @@ export const SYNC_TOOL_COMMANDS = [
   'scan',
   'infisical-render',
   'infisical-status',
+  'doctor',
 ] as const;
 
 export type SyncToolCommand = (typeof SYNC_TOOL_COMMANDS)[number];
@@ -298,6 +300,9 @@ export async function executeSyncCommand(
     if (args.command === 'infisical-render') {
       const result = await renderSecrets();
       return `Rendered ${result.names.length} secret(s) to ${result.target}: ${result.names.join(', ')}. Values are never printed. Restart or reload opencode to pick up changes.`;
+    }
+    if (args.command === 'doctor') {
+      return runDoctor();
     }
     if (args.command === 'infisical-status') {
       return await infisicalStatus({ online: Boolean(args.dryRun) });

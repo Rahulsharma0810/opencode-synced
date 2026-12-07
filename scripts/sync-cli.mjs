@@ -6,11 +6,21 @@
 //      infisical-render          fetch Infisical secrets into the private secrets dir (run before opencode starts)
 //      infisical-status [--dry-run]   identity + rendered secret names; --dry-run adds an online login check
 //      overrides | set-overrides 'patch={"mcp":{"x":null}}'
-import { createSyncService } from '../dist/sync/service.js';
-import { createNodeShell } from '../dist/shell-node.js';
-import { executeSyncCommand, SYNC_TOOL_COMMANDS } from '../dist/shared.js';
-
+//      doctor                    build sha vs checkout HEAD, dist import integrity (exit 1 on problems)
 const [command = 'status', ...rest] = process.argv.slice(2);
+
+// doctor runs before the rest of dist is imported so it can still diagnose a broken build.
+if (command === 'doctor') {
+  const { runDoctor } = await import('../dist/sync/doctor.js');
+  const report = runDoctor();
+  console.log(report);
+  process.exit(report.includes('RESULT: ok') ? 0 : 1);
+}
+
+const { createSyncService } = await import('../dist/sync/service.js');
+const { createNodeShell } = await import('../dist/shell-node.js');
+const { executeSyncCommand, SYNC_TOOL_COMMANDS } = await import('../dist/shared.js');
+
 if (!SYNC_TOOL_COMMANDS.includes(command)) {
   console.error(`unknown command: ${command}\navailable: ${SYNC_TOOL_COMMANDS.join(', ')}`);
   process.exit(2);
