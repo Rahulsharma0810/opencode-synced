@@ -164,6 +164,7 @@ The shared settings live in `~/.config/opencode/opencode-synced.jsonc` and are t
   "pushGuard": true,
   "openChamber": { "enabled": false },
   "modelRemap": {},
+  "allowedProviders": [],          // opt-in: drop models of other providers on pull
   "extraConfigPaths": [],
   "extraSecretPaths": [],
   "skipConfigPaths": []
@@ -184,6 +185,8 @@ The shared settings live in `~/.config/opencode/opencode-synced.jsonc` and are t
 | `pushGuard` | `true` | Refuse to push when a secret is found in the files being synced. |
 | `extraConfigPaths` | `[]` | Extra files or folders to sync (relative paths resolve from the config directory). |
 | `skipConfigPaths` | `[]` | Names this machine never pulls or pushes. |
+| `modelRemap` / `allowedProviders` | `{}` / `[]` | Per-machine model translation and the opt-in provider allow-list (see [Model remap](#model-remap)). |
+| `openChamber` | off | OpenChamber preferences and extensions; per-machine keys also work in the overrides file (see [OpenChamber preferences](#openchamber-preferences)). |
 
 ### Synced paths
 
@@ -196,6 +199,19 @@ The shared settings live in `~/.config/opencode/opencode-synced.jsonc` and are t
 ## Per-machine configuration
 
 Three local-only mechanisms keep machine differences out of the shared repository.
+
+### Per-machine files
+
+| Side | File | Synced? | Role and precedence |
+| --- | --- | --- | --- |
+| opencode | `opencode.json(c)`, `AGENTS.md`, `agent(s)/`, `command(s)/`, `skills/`, ... | yes | The shared config. `skipConfigPaths` makes this machine ignore chosen names. |
+| opencode | `opencode-synced.jsonc` | yes | Shared sync settings. Lowest precedence. |
+| opencode | `opencode-synced.local.jsonc` (pin) | no | Sync settings for this machine; wins over the shared file (one level deep). |
+| opencode | `opencode-synced.overrides.jsonc` | no | opencode config merged at runtime on top of everything (`mcp`, `agent`, `model`, `provider`); also holds the plugin-owned `openChamber` block. Highest precedence. |
+| OpenChamber | `~/.config/openchamber/preferences.json` (or `openChamber.path`) | allowlisted fields, in `config/openchamber/preferences.json` | Newest `updatedAt` wins per field; `skipPreferenceFields` and `preferences` keep this machine apart. |
+| OpenChamber | `extensions.json` and `extensions/` next to it | only the install list (git origin, approved grants), and only with `"extensions": true` | Missing extensions are cloned on pull. |
+| OpenChamber | everything else (identity, auth, projects, chat history) | never read | |
+| both | `sync-state.json` (data dir) | no | Last pull/push times and acknowledgements. |
 
 ### Overrides: `opencode-synced.overrides.jsonc`
 
@@ -302,7 +318,47 @@ other's unrelated settings.
 - The repository copy lives at `config/openchamber/preferences.json`. Local writes are atomic, keep file
   permissions and leave a one-time `preferences.json.pre-opencode-synced` backup. A missing local file is
   never created; a malformed file or a `version` mismatch skips the merge.
-- No other OpenChamber files (identity, GitHub auth, projects, chat history) are ever read.
+- Besides `preferences.json`, the plugin touches only OpenChamber's `extensions.json` and `extensions/`
+  (next to `preferences.json`, so a custom `path` moves them too), and only when `"extensions": true`
+  (default false). `extensions.json` lists each extension's git origin and approved grants; on pull, missing
+  extensions are cloned. An extension that fails to load never stops the core sync. No other OpenChamber
+  files (identity, GitHub auth, projects, chat history) are ever read.
+
+### Per-machine OpenChamber settings
+
+OpenChamber has no config directory of its own for this plugin, so the `openChamber` block can be set at
+three levels. Later wins:
+
+1. the synced `opencode-synced.jsonc` (every machine),
+2. the pin `opencode-synced.local.jsonc` (this machine),
+3. an `openChamber` block in `opencode-synced.overrides.jsonc` (this machine, never synced).
+
+```jsonc
+// opencode-synced.overrides.jsonc (never synced)
+{
+  "openChamber": {
+    "enabled": true,
+    "extensions": false,
+    "path": "/data/openchamber/preferences.json",       // moves extensions.json and extensions/ too
+    "skipPreferenceFields": ["lightThemeId", "notify*"], // this machine keeps its own value: never pulled, never pushed
+    "preferences": { "darkThemeId": "my-dark-theme" }    // forced into the local file on every pull, never pushed
+  }
+}
+```
+
+- Layers merge key by key: scalars and `include` / `exclude` replace, `skipPreferenceFields` are unioned and
+  `preferences` merge per field.
+- `skipPreferenceFields` uses the same matching as `exclude` (trailing `*` is a prefix wildcard).
+  `preferences` values are written with a fresh `updatedAt` only when they differ from the local value;
+  credential-like names are refused. A missing local file is never created. Restart OpenChamber so it
+  re-reads the file.
+- Unknown keys or wrong types in the block are ignored with one log line (`[opencode-synced] Ignoring ...`);
+  the rest of the block and the sync carry on. `{env:}` / `{file:}` placeholders are not resolved here.
+- The `openChamber` key is plugin-owned: it is never merged into opencode's config or written into
+  `opencode.json`, and it is kept when the plugin rewrites the overrides file.
+- Settings from the pin are merged into the in-memory config, and a pull on that machine may write them back
+  into the synced `opencode-synced.jsonc` (which a non-pull-only machine would then push). Prefer the
+  overrides file for values that must stay on one machine; the overrides layer is never written back.
 
 ## Model remap
 
@@ -317,6 +373,23 @@ Agent and command files often pin a `model:` that exists on only some machines. 
 - On push the mapping is reversed so the repository keeps the canonical value. If two canonical values
   map to the same local value, that value is left as is on push.
 - A `#variant` suffix is preserved. Only exact model strings are replaced; prompt bodies are never touched.
+
+### Provider allow-list (opt-in)
+
+For machines that have only some providers, list them in `allowedProviders` (pin, or the shared file):
+
+```jsonc
+{
+  "modelRemap": { "claude-agent/opus": "vercel/anthropic/claude-opus-5.5" },
+  "allowedProviders": ["vercel", "opencode"]
+}
+```
+
+- Off by default (empty list). It runs on pull only, after `modelRemap`, in the same places: agent/command/mode
+  `model:` frontmatter and `model` / `small_model` in `opencode.json(c)`.
+- A mapped value is always kept. An unmapped value whose provider (the text before the first `/`) is not
+  listed is removed, so the agent falls back to the default model instead of failing.
+- Dropping is one-way: a machine that also pushes would push the removed lines. Use it on `pull-only` machines.
 
 ## Secrets
 
