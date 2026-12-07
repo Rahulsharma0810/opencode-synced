@@ -754,7 +754,11 @@ async function collectExtraPathItems(
   basePath: string
 ): Promise<ExtraPathManifestItem[]> {
   const items: ExtraPathManifestItem[] = [];
-  const entries = await fs.readdir(sourcePath, { withFileTypes: true });
+  // readdir order differs between filesystems and machines; sort so the manifest is stable and
+  // two machines with the same files do not keep pushing reordered copies of it.
+  const entries = (await fs.readdir(sourcePath, { withFileTypes: true })).sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+  );
 
   for (const entry of entries) {
     const entrySource = path.join(sourcePath, entry.name);
