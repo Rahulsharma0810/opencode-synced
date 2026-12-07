@@ -19,6 +19,10 @@ export interface OpenChamberPlan {
   repoPath: string;
   include: string[];
   exclude: string[];
+  /** Fields this machine keeps for itself: never pulled over, never pushed. */
+  skipFields?: string[];
+  /** Values forced into the local preferences file on pull; these fields are never pushed. */
+  force?: Record<string, unknown>;
 }
 
 export type OpenChamberSyncResult =
@@ -75,6 +79,11 @@ export function isSyncableField(name: string, include: string[], exclude: string
   if (exclude.some((pattern) => matchesPattern(name, pattern))) return false;
   const allowed = include.length > 0 ? include : DEFAULT_OPENCHAMBER_FIELDS;
   return allowed.some((pattern) => matchesPattern(name, pattern));
+}
+
+/** Exclusions of one plan: `exclude`, `skipFields` and every forced field. */
+function planExclusions(plan: OpenChamberPlan): string[] {
+  return [...plan.exclude, ...(plan.skipFields ?? []), ...Object.keys(plan.force ?? {})];
 }
 
 function timestamp(entry: PreferenceEntry | undefined): number {
@@ -162,7 +171,7 @@ export async function pushOpenChamberPreferences(
 
   let changed = false;
   for (const [name, entry] of Object.entries(local.fields)) {
-    if (!isSyncableField(name, plan.include, plan.exclude)) continue;
+    if (!isSyncableField(name, plan.include, planExclusions(plan))) continue;
     const current = repo.fields[name];
     if (current && timestamp(entry) <= timestamp(current)) continue;
     Object.defineProperty(repo.fields, name, {
@@ -199,7 +208,7 @@ export async function pullOpenChamberPreferences(
 
   let changed = false;
   for (const [name, entry] of Object.entries(repo.fields)) {
-    if (!isSyncableField(name, plan.include, plan.exclude)) continue;
+    if (!isSyncableField(name, plan.include, planExclusions(plan))) continue;
     const current = local.fields[name];
     if (current && timestamp(entry) <= timestamp(current)) continue;
     const merged: PreferenceEntry = { ...withoutSurfaces(entry) };
@@ -208,6 +217,55 @@ export async function pullOpenChamberPreferences(
     }
     Object.defineProperty(local.fields, name, {
       value: merged,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    changed = true;
+  }
+  if (!changed) return 'unchanged';
+
+  const stat = await fs.stat(plan.localPath);
+  const backupPath = `${plan.localPath}.pre-opencode-synced`;
+  if (!(await pathExists(backupPath))) {
+    await fs.copyFile(plan.localPath, backupPath);
+  }
+  await writeAtomically(plan.localPath, serialize(local), stat.mode & 0o777);
+  return 'changed';
+}
+
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  if (isPlainObject(value)) {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/**
+ * Forces this machine's own preference values (`plan.force`) into the local preferences file.
+ * Only this machine ever sees them: forced fields are excluded from push and pull. Field names
+ * that look like credentials are refused. A missing or invalid local file is left alone.
+ */
+export async function applyForcedOpenChamberPreferences(
+  plan: OpenChamberPlan
+): Promise<OpenChamberSyncResult> {
+  const forced = Object.entries(plan.force ?? {});
+  if (forced.length === 0) return 'unchanged';
+  const local = await readPreferences(plan.localPath);
+  if (local === 'missing') return 'missing-local';
+  if (local === 'invalid') return 'invalid';
+
+  let changed = false;
+  for (const [name, value] of forced) {
+    if (SENSITIVE_FIELD.test(name)) continue;
+    const current = local.fields[name];
+    if (current && stableStringify(current.value) === stableStringify(value)) continue;
+    Object.defineProperty(local.fields, name, {
+      value: { ...(current ?? {}), value, updatedAt: Date.now() },
       enumerable: true,
       writable: true,
       configurable: true,

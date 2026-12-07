@@ -17,9 +17,11 @@ import {
   chmodIfExists,
   deepMerge,
   hasOwn,
+  isPlainObject,
   type PullMode,
   parseJsonc,
   pathExists,
+  pluginOwnedOverrides,
   stripOverrides,
   writeJsonFile,
 } from './config.js';
@@ -40,6 +42,7 @@ import {
 import type { OpenChamberExtensionsPlan } from './openchamber-extensions.js';
 import { syncOpenChamberExtensions } from './optional-extensions.js';
 import {
+  applyForcedOpenChamberPreferences,
   type OpenChamberPlan,
   pullOpenChamberPreferences,
   pushOpenChamberPreferences,
@@ -77,6 +80,7 @@ export async function syncRepoToLocal(
     chunkOptions?: ChunkOptions;
     pullMode?: PullMode;
     modelRemap?: ModelRemap;
+    allowedProviders?: string[];
     openChamber?: OpenChamberPlan | null;
   } = {}
 ): Promise<void> {
@@ -98,12 +102,14 @@ export async function syncRepoToLocal(
   await applyExtraPaths(plan, plan.extraConfigs, merge);
   await applyExtraPaths(plan, plan.extraSecrets, merge);
 
-  if (!isEmptyRemap(options.modelRemap)) {
-    await applyModelRemapToLocal(plan, options.modelRemap as ModelRemap);
+  const allowedProviders = options.allowedProviders ?? [];
+  if (!isEmptyRemap(options.modelRemap) || allowedProviders.length > 0) {
+    await applyModelRemapToLocal(plan, options.modelRemap ?? {}, allowedProviders);
   }
 
   if (options.openChamber) {
     await pullOpenChamberPreferences(options.openChamber);
+    await applyForcedOpenChamberPreferences(options.openChamber);
     if (options.openChamber.extensions) {
       await syncOpenChamberExtensions('pull', options.openChamber.extensions);
     }
@@ -171,7 +177,9 @@ export async function syncLocalToRepo(
       const baseOverrides = overrides ?? {};
       const mergedOverrides = mergeOverrides(baseOverrides, secretOverrides);
       if (options.overridesPath && !isDeepEqual(baseOverrides, mergedOverrides)) {
-        await writeJsonFile(options.overridesPath, mergedOverrides, {
+        // `overrides` excludes plugin-owned keys (openChamber); keep them in the rewritten file.
+        const pluginOwned = await readPluginOwnedOverrides(options.overridesPath);
+        await writeJsonFile(options.overridesPath, { ...mergedOverrides, ...pluginOwned }, {
           jsonc: true,
           mode: 0o600,
         });
@@ -212,6 +220,15 @@ export async function syncLocalToRepo(
     }
   }
   await cleanupUnreferencedChunkStores(plan.repoRoot);
+}
+
+async function readPluginOwnedOverrides(overridesPath: string): Promise<Record<string, unknown>> {
+  try {
+    const parsed = parseJsonc<unknown>(await fs.readFile(overridesPath, 'utf8'));
+    return isPlainObject(parsed) ? pluginOwnedOverrides(parsed) : {};
+  } catch {
+    return {};
+  }
 }
 
 async function copyChunkableItemToRepo(
@@ -571,16 +588,20 @@ function isModelRemapDirectory(item: SyncItem): boolean {
   return MODEL_REMAP_DIR_NAMES.has(path.basename(item.localPath));
 }
 
-async function applyModelRemapToLocal(plan: SyncPlan, remap: ModelRemap): Promise<void> {
+async function applyModelRemapToLocal(
+  plan: SyncPlan,
+  remap: ModelRemap,
+  allowedProviders: readonly string[]
+): Promise<void> {
   for (const item of plan.items) {
     if (isModelRemapDirectory(item)) {
-      await remapMarkdownDirectory(item.localPath, remap);
+      await remapMarkdownDirectory(item.localPath, remap, allowedProviders);
       continue;
     }
     if (!item.isConfigFile || !(await pathExists(item.localPath))) continue;
 
     const parsed = parseJsonc<Record<string, unknown>>(await fs.readFile(item.localPath, 'utf8'));
-    const remapped = remapConfigModels(parsed, remap);
+    const remapped = remapConfigModels(parsed, remap, allowedProviders);
     if (isDeepEqual(parsed, remapped)) continue;
     const stat = await fs.stat(item.localPath);
     await writeJsonFile(item.localPath, remapped, {

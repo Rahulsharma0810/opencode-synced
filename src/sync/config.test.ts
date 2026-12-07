@@ -164,6 +164,17 @@ describe('normalizeSyncConfig', () => {
     expect(normalizeSyncConfig({ mode: 'bogus' as never }).mode).toBe('sync');
   });
 
+  it('normalizes allowedProviders to a de-duplicated string list, off by default', () => {
+    expect(normalizeSyncConfig({}).allowedProviders).toEqual([]);
+    expect(
+      normalizeSyncConfig({ allowedProviders: ['vercel', 'vercel', 1, ' ', 'opencode'] as never })
+        .allowedProviders
+    ).toEqual(['vercel', 'opencode']);
+    expect(normalizeSyncConfig({ allowedProviders: 'vercel' as never }).allowedProviders).toEqual(
+      []
+    );
+  });
+
   it('normalizes modelRemap and drops invalid entries', () => {
     expect(normalizeSyncConfig({}).modelRemap).toEqual({});
     expect(

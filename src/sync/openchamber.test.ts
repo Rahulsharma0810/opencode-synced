@@ -80,6 +80,8 @@ describe('normalizeOpenChamber', () => {
       path: undefined,
       include: [],
       exclude: [],
+      skipPreferenceFields: [],
+      preferences: {},
     });
     expect(
       normalizeOpenChamber({
@@ -94,6 +96,8 @@ describe('normalizeOpenChamber', () => {
       path: '~/x.json',
       include: ['a'],
       exclude: [],
+      skipPreferenceFields: [],
+      preferences: {},
     });
     expect(normalizeOpenChamber({ enabled: 'yes' }).enabled).toBe(false);
   });

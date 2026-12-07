@@ -69,6 +69,17 @@ export interface OpenChamberSettings {
   exclude?: string[];
   /** Also sync which extensions are installed (git origin + approved grants). Default false. */
   extensions?: boolean;
+  /**
+   * Preference fields this machine keeps for itself: never pulled over and never pushed (same
+   * matching as `exclude`; layers are unioned, so a machine can add to but not remove another
+   * layer's entries).
+   */
+  skipPreferenceFields?: string[];
+  /**
+   * Preference values forced into the local preferences file on every pull (field name to value).
+   * These fields are also never pushed. Layers are merged key by key.
+   */
+  preferences?: Record<string, unknown>;
 }
 
 export interface NormalizedOpenChamberSettings {
@@ -77,7 +88,27 @@ export interface NormalizedOpenChamberSettings {
   path?: string;
   include: string[];
   exclude: string[];
+  skipPreferenceFields: string[];
+  preferences: Record<string, unknown>;
 }
+
+/** Keys of the `openChamber` block, in the sync config, the machine pin and the overrides file. */
+export const OPENCHAMBER_SETTING_KEYS: readonly string[] = [
+  'enabled',
+  'path',
+  'include',
+  'exclude',
+  'extensions',
+  'skipPreferenceFields',
+  'preferences',
+];
+
+/**
+ * Top-level keys of the overrides file that belong to this plugin, not to opencode. They are
+ * never merged into opencode's config nor written into config files, and are kept when the
+ * plugin rewrites the file.
+ */
+export const PLUGIN_OWNED_OVERRIDE_KEYS: readonly string[] = ['openChamber'];
 
 export interface TursoSessionBackendSettings {
   database?: string;
@@ -119,6 +150,12 @@ export interface SyncConfig {
   pullMode?: PullMode;
   mode?: SyncMode;
   modelRemap?: ModelRemapConfig;
+  /**
+   * Opt-in provider allow-list. After `modelRemap` runs on pull, a `model` / `small_model` whose
+   * provider (the part before the first `/`) is not listed is dropped locally, so the agent falls
+   * back to the default model instead of failing. Empty (default) disables the check.
+   */
+  allowedProviders?: string[];
   autoSync?: AutoSyncSettings;
   openChamber?: OpenChamberSettings;
   secretsBackend?: SecretsBackendConfig;
@@ -141,11 +178,17 @@ export interface NormalizedSyncConfig extends SyncConfig {
   pullMode: PullMode;
   mode: SyncMode;
   modelRemap: ModelRemapConfig;
+  allowedProviders: string[];
   autoSync: NormalizedAutoSyncSettings;
   openChamber: NormalizedOpenChamberSettings;
   secretsBackend?: SecretsBackendConfig;
   extraSecretPaths: string[];
   extraConfigPaths: string[];
+  /**
+   * Settings read from the machine-local overrides file. In memory only: never written back to
+   * the synced sync config. Use `effectiveOpenChamber` to read OpenChamber settings.
+   */
+  machineLocal?: { openChamber?: OpenChamberSettings };
 }
 
 export interface SyncState {
@@ -271,6 +314,20 @@ function normalizeStringList(input: unknown): string[] {
   return input.filter((item): item is string => typeof item === 'string' && item.trim() !== '');
 }
 
+function copyPlainRecord(input: unknown): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  if (!isPlainObject(input)) return result;
+  for (const [key, value] of Object.entries(input)) {
+    Object.defineProperty(result, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return result;
+}
+
 export function normalizeOpenChamber(input: unknown): NormalizedOpenChamberSettings {
   const settings = isPlainObject(input) ? input : {};
   const customPath = typeof settings.path === 'string' ? settings.path.trim() : '';
@@ -280,7 +337,100 @@ export function normalizeOpenChamber(input: unknown): NormalizedOpenChamberSetti
     path: customPath || undefined,
     include: normalizeStringList(settings.include),
     exclude: normalizeStringList(settings.exclude),
+    skipPreferenceFields: normalizeStringList(settings.skipPreferenceFields),
+    preferences: copyPlainRecord(settings.preferences),
   };
+}
+
+export function normalizeProviderList(input: unknown): string[] {
+  const seen = new Set<string>();
+  for (const item of normalizeStringList(input)) seen.add(item.trim());
+  return [...seen];
+}
+
+const OPENCHAMBER_KEY_TYPES: Record<string, (value: unknown) => boolean> = {
+  enabled: (value) => typeof value === 'boolean',
+  extensions: (value) => typeof value === 'boolean',
+  path: (value) => typeof value === 'string',
+  include: (value) => Array.isArray(value) && value.every((item) => typeof item === 'string'),
+  exclude: (value) => Array.isArray(value) && value.every((item) => typeof item === 'string'),
+  skipPreferenceFields: (value) =>
+    Array.isArray(value) && value.every((item) => typeof item === 'string'),
+  preferences: (value) => isPlainObject(value),
+};
+
+const warnedMessages = new Set<string>();
+
+/** Logs a configuration problem once per process; config is reloaded often, one line is enough. */
+export function warnConfigOnce(message: string): void {
+  if (warnedMessages.has(message)) return;
+  warnedMessages.add(message);
+  console.warn(`[opencode-synced] ${message}`);
+}
+
+/**
+ * Keeps only the known, correctly typed keys of an `openChamber` block. Anything else is
+ * ignored with one log line naming the source file; this never throws.
+ */
+export function sanitizeOpenChamberBlock(
+  input: unknown,
+  source: string,
+  warn: (message: string) => void = warnConfigOnce
+): OpenChamberSettings {
+  if (input === undefined) return {};
+  if (!isPlainObject(input)) {
+    warn(`Ignoring "openChamber" in ${source}: expected an object.`);
+    return {};
+  }
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(input)) {
+    const check = Object.hasOwn(OPENCHAMBER_KEY_TYPES, key) ? OPENCHAMBER_KEY_TYPES[key] : undefined;
+    if (!check) {
+      warn(
+        `Ignoring unknown openChamber key "${key}" in ${source}. Known keys: ${OPENCHAMBER_SETTING_KEYS.join(', ')}.`
+      );
+      continue;
+    }
+    if (!check(value)) {
+      warn(`Ignoring openChamber.${key} in ${source}: wrong type.`);
+      continue;
+    }
+    result[key] = value;
+  }
+  return result as OpenChamberSettings;
+}
+
+/**
+ * Layers one `openChamber` block over another: scalars and `include`/`exclude` replace,
+ * `skipPreferenceFields` are unioned and `preferences` merge key by key.
+ */
+export function mergeOpenChamberLayers(
+  base: OpenChamberSettings | undefined,
+  layer: OpenChamberSettings | undefined
+): OpenChamberSettings {
+  if (!layer) return { ...(base ?? {}) };
+  const result: OpenChamberSettings = { ...(base ?? {}), ...layer };
+  if (base?.skipPreferenceFields || layer.skipPreferenceFields) {
+    result.skipPreferenceFields = [
+      ...new Set([...(base?.skipPreferenceFields ?? []), ...(layer.skipPreferenceFields ?? [])]),
+    ];
+  }
+  if (base?.preferences || layer.preferences) {
+    result.preferences = {
+      ...copyPlainRecord(base?.preferences),
+      ...copyPlainRecord(layer.preferences),
+    };
+  }
+  return result;
+}
+
+/** OpenChamber settings with the machine-local overrides layer applied on top. */
+export function effectiveOpenChamber(
+  config: NormalizedSyncConfig
+): NormalizedOpenChamberSettings {
+  return normalizeOpenChamber(
+    mergeOpenChamberLayers(config.openChamber, config.machineLocal?.openChamber)
+  );
 }
 
 export function isTursoSessionBackend(config: SyncConfig | NormalizedSyncConfig): boolean {
@@ -307,6 +457,7 @@ export function normalizeSyncConfig(config: SyncConfig): NormalizedSyncConfig {
     pullMode: config.pullMode === 'merge' ? 'merge' : 'replace',
     mode: config.mode === 'pull-only' ? 'pull-only' : 'sync',
     modelRemap: normalizeModelRemap(config.modelRemap),
+    allowedProviders: normalizeProviderList(config.allowedProviders),
     autoSync: normalizeAutoSync(config.autoSync),
     openChamber: normalizeOpenChamber(config.openChamber),
     secretsBackend: normalizeSecretsBackend(config.secretsBackend),
@@ -408,18 +559,34 @@ export async function loadSyncConfig(
   const pin = hasLocal
     ? parseJsonc<SyncConfig>(await fs.readFile(locations.localConfigPath, 'utf8'))
     : {};
-  return normalizeSyncConfig(mergeLocalPin(shared, pin));
+  if (shared.openChamber !== undefined) {
+    shared.openChamber = sanitizeOpenChamberBlock(shared.openChamber, locations.syncConfigPath);
+  }
+  if (pin.openChamber !== undefined) {
+    pin.openChamber = sanitizeOpenChamberBlock(pin.openChamber, locations.localConfigPath);
+  }
+  const normalized = normalizeSyncConfig(mergeLocalPin(shared, pin));
+  const machineOpenChamber = await loadMachineOpenChamber(locations);
+  if (machineOpenChamber) normalized.machineLocal = { openChamber: machineOpenChamber };
+  return normalized;
 }
 
 /**
- * Machine-local pin wins over the synced sync config, one level deep, so a machine can
- * force e.g. `mode: "pull-only"` or its own `localRepoPath` even though the shared file
- * (which is itself synced) says otherwise.
+ * Machine-local pin wins over the synced sync config, one level deep (`openChamber` is merged
+ * with `mergeOpenChamberLayers`), so a machine can force e.g. `mode: "pull-only"` or its own
+ * `localRepoPath` even though the shared file (which is itself synced) says otherwise.
  */
 export function mergeLocalPin(shared: SyncConfig, pin: SyncConfig): SyncConfig {
   const result: Record<string, unknown> = { ...(shared as Record<string, unknown>) };
   for (const [key, value] of Object.entries(pin as Record<string, unknown>)) {
     const base = result[key];
+    if (key === 'openChamber' && isPlainObject(value)) {
+      result[key] = mergeOpenChamberLayers(
+        isPlainObject(base) ? (base as OpenChamberSettings) : undefined,
+        value as OpenChamberSettings
+      );
+      continue;
+    }
     result[key] =
       isPlainObject(value) && isPlainObject(base)
         ? { ...(base as Record<string, unknown>), ...(value as Record<string, unknown>) }
@@ -428,13 +595,34 @@ export function mergeLocalPin(shared: SyncConfig, pin: SyncConfig): SyncConfig {
   return result as SyncConfig;
 }
 
+/**
+ * The `openChamber` block of the machine-local overrides file, validated. Missing file, bad JSON
+ * or a bad block never fail the config load: they log one line and are ignored.
+ */
+async function loadMachineOpenChamber(
+  locations: SyncLocations
+): Promise<OpenChamberSettings | undefined> {
+  let document: Record<string, unknown> | null;
+  try {
+    document = await loadRawOverrides(locations);
+  } catch (error) {
+    warnConfigOnce(
+      `Ignoring machine-local openChamber settings: ${error instanceof Error ? error.message : String(error)}`
+    );
+    return undefined;
+  }
+  if (!document || document.openChamber === undefined) return undefined;
+  return sanitizeOpenChamberBlock(document.openChamber, locations.overridesPath);
+}
+
 export async function writeSyncConfig(locations: SyncLocations, config: SyncConfig): Promise<void> {
   await fs.mkdir(path.dirname(locations.syncConfigPath), { recursive: true });
   const payload = normalizeSyncConfig(config);
   await writeJsonFile(locations.syncConfigPath, payload, { jsonc: true });
 }
 
-export async function loadOverrides(
+/** The whole overrides document, including plugin-owned keys such as `openChamber`. */
+export async function loadRawOverrides(
   locations: SyncLocations
 ): Promise<Record<string, unknown> | null> {
   if (!(await pathExists(locations.overridesPath))) {
@@ -448,6 +636,43 @@ export async function loadOverrides(
     throw new Error(`Local overrides file must contain a JSON object: ${locations.overridesPath}`);
   }
   return parsed;
+}
+
+/** Only the keys that belong to opencode's own config; plugin-owned keys are removed. */
+export function withoutPluginOwnedOverrides(
+  document: Record<string, unknown>
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(document)) {
+    if (PLUGIN_OWNED_OVERRIDE_KEYS.includes(key)) continue;
+    Object.defineProperty(result, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return result;
+}
+
+/** Only the plugin-owned keys of an overrides document. */
+export function pluginOwnedOverrides(document: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const key of PLUGIN_OWNED_OVERRIDE_KEYS) {
+    if (Object.hasOwn(document, key)) result[key] = document[key];
+  }
+  return result;
+}
+
+/**
+ * The overrides applied to opencode's config. Plugin-owned keys (`openChamber`) are left out so
+ * opencode never sees them and the plugin never writes them into config files.
+ */
+export async function loadOverrides(
+  locations: SyncLocations
+): Promise<Record<string, unknown> | null> {
+  const document = await loadRawOverrides(locations);
+  return document ? withoutPluginOwnedOverrides(document) : null;
 }
 
 export async function loadState(locations: SyncLocations): Promise<SyncState> {

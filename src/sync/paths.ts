@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type { NormalizedSyncConfig, SyncConfig } from './config.js';
-import { hasSecretsBackend, isTursoSessionBackend } from './config.js';
+import { effectiveOpenChamber, hasSecretsBackend, isTursoSessionBackend } from './config.js';
 import type { OpenChamberPlan } from './openchamber.js';
 
 export interface XdgPaths {
@@ -217,14 +217,15 @@ export function resolveOpenChamberPlan(
   repoRoot: string,
   platform: NodeJS.Platform = process.platform
 ): OpenChamberPlan | null {
-  if (!config.openChamber.enabled) return null;
+  const settings = effectiveOpenChamber(config);
+  if (!settings.enabled) return null;
   const pathApi = pathApiFor(platform);
-  const localPath = config.openChamber.path
-    ? pathApi.resolve(expandHome(config.openChamber.path, locations.xdg.homeDir, platform))
+  const localPath = settings.path
+    ? pathApi.resolve(expandHome(settings.path, locations.xdg.homeDir, platform))
     : pathApi.join(locations.xdg.configDir, 'openchamber', 'preferences.json');
   const openChamberDir = pathApi.dirname(localPath);
   return {
-    extensions: config.openChamber.extensions
+    extensions: settings.extensions
       ? {
           localPath: pathApi.join(openChamberDir, 'extensions.json'),
           repoPath: pathApi.join(repoRoot, 'config', 'openchamber', 'extensions.json'),
@@ -233,8 +234,10 @@ export function resolveOpenChamberPlan(
       : null,
     localPath,
     repoPath: pathApi.join(repoRoot, 'config', 'openchamber', 'preferences.json'),
-    include: config.openChamber.include,
-    exclude: config.openChamber.exclude,
+    include: settings.include,
+    exclude: settings.exclude,
+    skipFields: settings.skipPreferenceFields,
+    force: settings.preferences,
   };
 }
 

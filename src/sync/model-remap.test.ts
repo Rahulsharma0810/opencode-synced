@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyModelPolicy,
   invertModelRemap,
+  providerOfModel,
   remapConfigModels,
   remapFrontmatterModel,
   remapModelString,
@@ -89,5 +91,51 @@ describe('remapConfigModels', () => {
       list: [{ model: 'vercel/anthropic/claude-opus-5.5' }],
     });
     expect(input.model).toBe('claude-agent/opus');
+  });
+});
+
+describe('allowedProviders (opt-in provider allow-list)', () => {
+  const ALLOWED = ['vercel', 'opencode'];
+
+  it('is a no-op when the list is empty', () => {
+    expect(applyModelPolicy('anthropic/claude', {}, [])).toBe('anthropic/claude');
+    expect(remapFrontmatterModel('---\nmodel: x/y\n---\n', {})).toBe('---\nmodel: x/y\n---\n');
+  });
+
+  it('keeps mapped and allowed models, drops the rest', () => {
+    expect(applyModelPolicy('claude-agent/opus', REMAP, ALLOWED)).toBe(
+      'vercel/anthropic/claude-opus-5.5'
+    );
+    expect(applyModelPolicy('claude-agent/opus#high', REMAP, ALLOWED)).toBe(
+      'vercel/anthropic/claude-opus-5.5#high'
+    );
+    expect(applyModelPolicy('vercel/x/y', REMAP, ALLOWED)).toBe('vercel/x/y');
+    expect(applyModelPolicy('google/gemini', REMAP, ALLOWED)).toBeNull();
+    expect(providerOfModel('vercel/anthropic/claude')).toBe('vercel');
+  });
+
+  it('drops a disallowed model line from frontmatter, keeping CRLF and other keys', () => {
+    expect(
+      remapFrontmatterModel('---\ndescription: a\nmodel: google/gemini\nmode: all\n---\nbody\n', REMAP, ALLOWED)
+    ).toBe('---\ndescription: a\nmode: all\n---\nbody\n');
+    expect(
+      remapFrontmatterModel('---\r\nmodel: google/gemini\r\nmode: all\r\n---\r\nbody\r\n', REMAP, ALLOWED)
+    ).toBe('---\r\nmode: all\r\n---\r\nbody\r\n');
+    expect(remapFrontmatterModel('---\ndescription: a\nmodel: google/gemini\n---\nb\n', REMAP, ALLOWED)).toBe(
+      '---\ndescription: a\n---\nb\n'
+    );
+  });
+
+  it('removes disallowed model keys from config documents at any depth', () => {
+    const input = {
+      model: 'google/gemini',
+      small_model: 'vercel/x',
+      agent: { a: { model: 'claude-agent/opus' }, b: { model: 'other/z', mode: 'all' } },
+    };
+    expect(remapConfigModels(input, REMAP, ALLOWED)).toEqual({
+      small_model: 'vercel/x',
+      agent: { a: { model: 'vercel/anthropic/claude-opus-5.5' }, b: { mode: 'all' } },
+    });
+    expect(input.model).toBe('google/gemini');
   });
 });

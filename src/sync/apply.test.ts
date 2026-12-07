@@ -1015,6 +1015,24 @@ describe('model remap on pull and push', () => {
     });
   });
 
+  it('drops models of providers outside allowedProviders after remapping on pull', async () => {
+    await withTempDir(async (root) => {
+      const { plan, localAgent, localConfig } = await seed(root);
+
+      await syncRepoToLocal(plan, null, { modelRemap: {}, allowedProviders: ['vercel'] });
+      expect(await fs.readFile(localAgent, 'utf8')).toBe('---\nmode: primary\n---\nPrompt\n');
+      expect(parseJsonc(await fs.readFile(localConfig, 'utf8'))).toEqual({ agent: { lead: {} } });
+    });
+
+    await withTempDir(async (root) => {
+      const { plan, localAgent } = await seed(root);
+      await syncRepoToLocal(plan, null, { modelRemap: REMAP, allowedProviders: ['vercel'] });
+      expect(await fs.readFile(localAgent, 'utf8')).toContain(
+        'model: vercel/anthropic/claude-opus-5.5'
+      );
+    });
+  });
+
   it('does nothing when no remap is configured', async () => {
     await withTempDir(async (root) => {
       const { plan, localAgent } = await seed(root);

@@ -52,38 +52,98 @@ export function remapModelString(value: string, remap: ModelRemap): string {
   return `${remap[base]}${value.slice(hashIndex)}`;
 }
 
-/** Remaps the `model:` key of a markdown file's leading frontmatter block. */
-export function remapFrontmatterModel(content: string, remap: ModelRemap): string {
-  if (isEmptyRemap(remap)) return content;
+function isMappedModel(value: string, remap: ModelRemap): boolean {
+  if (hasOwn(remap, value)) return true;
+  const hashIndex = value.lastIndexOf('#');
+  return hashIndex > 0 && hasOwn(remap, value.slice(0, hashIndex));
+}
+
+/** The provider of a `provider/model` string: everything before the first `/`. */
+export function providerOfModel(value: string): string {
+  const slash = value.indexOf('/');
+  return slash === -1 ? value : value.slice(0, slash);
+}
+
+/**
+ * Applies the remap and then the optional provider allow-list to one model string. A mapped value
+ * is kept as is (the mapping is explicit). An unmapped value whose provider is not allowed
+ * returns `null`, meaning the model should be dropped. An empty allow-list never drops anything.
+ */
+export function applyModelPolicy(
+  value: string,
+  remap: ModelRemap,
+  allowedProviders: readonly string[] = []
+): string | null {
+  if (isMappedModel(value, remap)) return remapModelString(value, remap);
+  if (allowedProviders.length === 0) return value;
+  return allowedProviders.includes(providerOfModel(value)) ? value : null;
+}
+
+const DROPPED_LINE = '\u0000opencode-synced-dropped\u0000';
+
+/**
+ * Remaps the `model:` key of a markdown file's leading frontmatter block, and drops the line when
+ * its provider is not in `allowedProviders`.
+ */
+export function remapFrontmatterModel(
+  content: string,
+  remap: ModelRemap,
+  allowedProviders: readonly string[] = []
+): string {
+  if (isEmptyRemap(remap) && allowedProviders.length === 0) return content;
   const match = FRONTMATTER.exec(content);
   if (!match) return content;
   const [whole, open, body, close] = match as unknown as [string, string, string, string];
-  const rewritten = body.replace(
+  let rewritten = body.replace(
     MODEL_LINE,
-    (_line, key: string, openQuote: string, value: string, closeQuote: string, tail: string) =>
-      `${key}${openQuote}${remapModelString(value, remap)}${closeQuote}${tail}`
+    (_line, key: string, openQuote: string, value: string, closeQuote: string, tail: string) => {
+      const next = applyModelPolicy(value, remap, allowedProviders);
+      if (next === null) return DROPPED_LINE;
+      return `${key}${openQuote}${next}${closeQuote}${tail}`;
+    }
   );
+  if (rewritten.includes(DROPPED_LINE)) {
+    rewritten = rewritten
+      .split('\n')
+      .filter((line) => !line.startsWith(DROPPED_LINE))
+      .join('\n');
+  }
   if (rewritten === body) return content;
   return `${open}${rewritten}${close}${content.slice(whole.length)}`;
 }
 
-/** Remaps `model` and `small_model` string values anywhere in a parsed config document. */
-export function remapConfigModels<T>(value: T, remap: ModelRemap): T {
-  if (isEmptyRemap(remap)) return value;
-  return remapNode(value, remap) as T;
+/**
+ * Remaps `model` and `small_model` string values anywhere in a parsed config document, and
+ * removes those whose provider is not in `allowedProviders`.
+ */
+export function remapConfigModels<T>(
+  value: T,
+  remap: ModelRemap,
+  allowedProviders: readonly string[] = []
+): T {
+  if (isEmptyRemap(remap) && allowedProviders.length === 0) return value;
+  return remapNode(value, remap, allowedProviders) as T;
 }
 
-function remapNode(value: unknown, remap: ModelRemap): unknown {
+function remapNode(
+  value: unknown,
+  remap: ModelRemap,
+  allowedProviders: readonly string[]
+): unknown {
   if (Array.isArray(value)) {
-    return value.map((item) => remapNode(item, remap));
+    return value.map((item) => remapNode(item, remap, allowedProviders));
   }
   if (!value || typeof value !== 'object') return value;
   const result: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(value)) {
-    const remapped =
-      MODEL_KEYS.has(key) && typeof child === 'string'
-        ? remapModelString(child, remap)
-        : remapNode(child, remap);
+    let remapped: unknown;
+    if (MODEL_KEYS.has(key) && typeof child === 'string') {
+      const next = applyModelPolicy(child, remap, allowedProviders);
+      if (next === null) continue;
+      remapped = next;
+    } else {
+      remapped = remapNode(child, remap, allowedProviders);
+    }
     Object.defineProperty(result, key, {
       value: remapped,
       enumerable: true,
@@ -95,8 +155,12 @@ function remapNode(value: unknown, remap: ModelRemap): unknown {
 }
 
 /** Rewrites the `model:` frontmatter key of every markdown file below `directory`. */
-export async function remapMarkdownDirectory(directory: string, remap: ModelRemap): Promise<void> {
-  if (isEmptyRemap(remap)) return;
+export async function remapMarkdownDirectory(
+  directory: string,
+  remap: ModelRemap,
+  allowedProviders: readonly string[] = []
+): Promise<void> {
+  if (isEmptyRemap(remap) && allowedProviders.length === 0) return;
   let entries: Dirent[];
   try {
     entries = await fs.readdir(directory, { withFileTypes: true });
@@ -107,12 +171,12 @@ export async function remapMarkdownDirectory(directory: string, remap: ModelRema
   for (const entry of entries) {
     const entryPath = path.join(directory, entry.name);
     if (entry.isDirectory()) {
-      await remapMarkdownDirectory(entryPath, remap);
+      await remapMarkdownDirectory(entryPath, remap, allowedProviders);
       continue;
     }
     if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
     const content = await fs.readFile(entryPath, 'utf8');
-    const rewritten = remapFrontmatterModel(content, remap);
+    const rewritten = remapFrontmatterModel(content, remap, allowedProviders);
     if (rewritten !== content) {
       await fs.writeFile(entryPath, rewritten, 'utf8');
     }
