@@ -39,7 +39,7 @@
     "vitest": "^3.2.4"
   },
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "build": "bun scripts/build.mjs",
     "doctor": "node scripts/sync-cli.mjs doctor",
     "prepack": "bun run build",
     "test": "vitest run",
