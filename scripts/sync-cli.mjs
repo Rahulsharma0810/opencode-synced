@@ -7,6 +7,7 @@
 //      infisical-status [--dry-run]   identity + rendered secret names; --dry-run adds an online login check
 //      overrides | set-overrides 'patch={"mcp":{"x":null}}'
 //      doctor                    build sha vs checkout HEAD, dist import integrity (exit 1 on problems)
+//      config-get <key>          one effective setting as JSON (modelRemap, allowedProviders, openChamber, ...)
 const [command = 'status', ...rest] = process.argv.slice(2);
 
 // doctor runs before the rest of dist is imported so it can still diagnose a broken build.
@@ -15,6 +16,31 @@ if (command === 'doctor') {
   const report = runDoctor();
   console.log(report);
   process.exit(report.includes('RESULT: ok') ? 0 : 1);
+}
+
+// config-get <key>: print one effective setting as JSON (shared file < pin < overrides layer),
+// e.g. for startup hooks that must not hardcode per-machine values:
+//   opencode_config_dir=/data/.config/opencode node sync-cli.mjs config-get allowedProviders
+// Exit 3 when the key is unset or sync is not configured in that config dir.
+if (command === 'config-get') {
+  const key = rest[0];
+  if (!key) {
+    console.error('usage: config-get <key>');
+    process.exit(2);
+  }
+  const { loadSyncConfig, effectiveOpenChamber } = await import('../dist/sync/config.js');
+  const { resolveSyncLocations } = await import('../dist/sync/paths.js');
+  const config = await loadSyncConfig(resolveSyncLocations());
+  const value = !config
+    ? undefined
+    : key === 'openChamber'
+      ? effectiveOpenChamber(config)
+      : Object.hasOwn(config, key)
+        ? config[key]
+        : undefined;
+  if (value === undefined || key === 'machineLocal') process.exit(3);
+  console.log(JSON.stringify(value));
+  process.exit(0);
 }
 
 const { createSyncService } = await import('../dist/sync/service.js');

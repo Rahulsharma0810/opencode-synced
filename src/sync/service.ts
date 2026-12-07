@@ -15,6 +15,7 @@ import { generateCommitMessage } from './commit.js';
 import type { NormalizedSyncConfig } from './config.js';
 import {
   canCommitMcpSecrets,
+  effectiveOpenChamber,
   hasSecretsBackend,
   isTursoSessionBackend,
   loadOverrides,
@@ -726,7 +727,12 @@ export function createSyncService(ctx: SyncServiceContext): SyncService {
     status: async () => {
       const config = await loadSyncConfig(locations);
       if (!config) {
-        return 'opencode-synced is not configured. Run /sync-init to set it up.';
+        return (
+          'opencode-synced is not configured. Run /sync-init to set it up.\n' +
+          `Looked in: ${locations.configRoot} (state: ${locations.statePath}). ` +
+          'A server started with its own XDG_CONFIG_HOME / XDG_DATA_HOME keeps its config and state ' +
+          'there; run the CLI with the same environment to see them.'
+        );
       }
 
       assertValidSecretsBackend(config);
@@ -817,9 +823,11 @@ export function createSyncService(ctx: SyncServiceContext): SyncService {
         `Model favorites: ${includeModelFavorites}`,
         `Skills: ${includeOpencodeSkills}`,
         `Home .agents: ${includeAgentsDir}`,
-        `OpenChamber preferences: ${config.openChamber.enabled ? 'enabled' : 'disabled'}`,
+        `OpenChamber preferences: ${effectiveOpenChamber(config).enabled ? 'enabled' : 'disabled'}`,
         `Last pull: ${lastPull}`,
         `Last push: ${lastPush}`,
+        `Config dir: ${locations.configRoot}`,
+        `State file: ${locations.statePath}`,
         `Working tree: ${changesLabel}`,
         `Local changes: ${localChangesLabel}`,
         `Remote: ${remoteLabel}`,
@@ -1010,6 +1018,7 @@ export function createSyncService(ctx: SyncServiceContext): SyncService {
         await syncRepoToLocal(plan, overrides, {
           pullMode: config.pullMode,
           modelRemap: config.modelRemap,
+          allowedProviders: config.allowedProviders,
           openChamber: resolveOpenChamberPlan(config, locations, repoRoot),
         });
 
@@ -1116,6 +1125,7 @@ export function createSyncService(ctx: SyncServiceContext): SyncService {
         await syncRepoToLocal(plan, overrides, {
           pullMode: config.pullMode,
           modelRemap: config.modelRemap,
+          allowedProviders: config.allowedProviders,
           openChamber: resolveOpenChamberPlan(config, locations, repoRoot),
         });
         await runSecretsPullIfConfigured(config);
@@ -1751,6 +1761,7 @@ export async function runAutoSyncCycle(
     await syncRepoToLocal(plan, overrides, {
       pullMode: config.pullMode,
       modelRemap: config.modelRemap,
+      allowedProviders: config.allowedProviders,
       openChamber: resolveOpenChamberPlan(config, locations, repoRoot),
     });
     await options.runSecretsPullIfConfigured(config);
@@ -1787,6 +1798,7 @@ export async function runAutoSyncCycle(
     await syncRepoToLocal(plan, overrides, {
       pullMode: config.pullMode,
       modelRemap: config.modelRemap,
+      allowedProviders: config.allowedProviders,
       openChamber: resolveOpenChamberPlan(config, locations, repoRoot),
     });
     await options.runSecretsPullIfConfigured(config);
@@ -1862,6 +1874,7 @@ async function runStartup(
     await syncRepoToLocal(plan, overrides, {
       pullMode: config.pullMode,
       modelRemap: config.modelRemap,
+      allowedProviders: config.allowedProviders,
       openChamber: resolveOpenChamberPlan(config, locations, repoRoot),
     });
     await options.runSecretsPullIfConfigured(config);
