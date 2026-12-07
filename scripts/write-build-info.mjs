@@ -22,6 +22,8 @@ const info = {
   builtAt: new Date().toISOString(),
   version: pkg.version,
 };
-fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
-fs.writeFileSync(path.join(root, 'dist', 'BUILD_INFO.json'), `${JSON.stringify(info, null, 2)}\n`);
+// Optional first argument: output dir (scripts/build.mjs stamps dist.next before swapping it in).
+const outDir = process.argv[2] ? path.resolve(process.argv[2]) : path.join(root, 'dist');
+fs.mkdirSync(outDir, { recursive: true });
+fs.writeFileSync(path.join(outDir, 'BUILD_INFO.json'), `${JSON.stringify(info, null, 2)}\n`);
 console.log(`BUILD_INFO: ${info.sha ?? 'no-git'}${info.dirty ? ' (dirty)' : ''}`);
